@@ -351,7 +351,7 @@
     const active = playback().match;
     const speed = pulse ? target()?.speed_mps ?? 3 : animationDrafts.get(selected.key)?.speed_mps ??
       (active?.effect === effect ? active.speed_mps ?? 1 : 1);
-    get('rate').hidden = mode === 'color' || (!metric() && mode === 'music' &&
+    get('rate').hidden = mode === 'color' || effect === 'Stream: Sync Beat' || (!metric() && mode === 'music' &&
       !catalog.preview_effects.includes(effect) && !effect.startsWith('preset:') &&
       !['3D Singing Tree', 'Beat Scroll', 'Center Burst', '3D Bass Ripples', '3D Candy Spin',
         '3D Rotating Radar', 'Beat Strobe & Glow'].includes(effect));

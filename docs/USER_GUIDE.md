@@ -162,6 +162,14 @@ For a temporary selection, choose **Setup → Playback**, select displays and tr
 
 Closing the browser leaves the effect running. A temporary takeover can suspend delivery on some or all devices. A still-active effect resumes at its current time when the other controller releases the lights. A new solid color or power-off can end direct playback. Wavefront tries to restore previous settings on the devices it still controls. See [Hue restoration limits](HUE.md#behavior-and-limits).
 
+### Check whether displays are in sync
+
+In Wavefront Next, select a saved Space in **Control** and choose **All effects → Timing test → Sync Beat**. For a one-time check, open **Playback & inputs**, choose the displays together under **Choose displays**, select **Effects → Sync Beat** and press **Play on lights**. You can preview the beat first without saving a Space.
+
+Watch the leading edge of each pulse. All selected lights should come on together for a quarter second, once a second. Each group of four starts with cyan followed by three white beats. The pattern uses fixed timing and colors, independent of the previous effect, map and audio. Use one playback session for all the lights. Starting each display separately gives each its own clock.
+
+The test shows timing differences at the hardware. It does not measure latency or correct it. Stop the session when finished.
+
 ## Map your lights
 
 ### Map a tree

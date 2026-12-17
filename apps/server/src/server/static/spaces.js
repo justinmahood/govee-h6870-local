@@ -68,8 +68,11 @@ function createSpaces({ relUrl }) {
     el('SpeedLabel').hidden = !speedEffect();
     el('Source').hidden = !pulse() || ids.length < 2;
     el('Origin').disabled = locked || !ready;
-    el('MusicNote').hidden = !music;
-    el('MusicNote').textContent = canSync()
+    const syncBeat = el('Effect').value === 'Stream: Sync Beat';
+    el('MusicNote').hidden = !music && !syncBeat;
+    el('MusicNote').textContent = syncBeat
+      ? '60 BPM · One cyan beat, then three white. Watch for all lights to turn on together.'
+      : canSync()
       ? 'Preview uses a 120 BPM beat. Sync follows your music.'
       : 'Preview uses a 120 BPM test beat. Enable an audio input to sync your lights.';
     el('Speed').disabled = locked || !ready;
@@ -178,7 +181,8 @@ function createSpaces({ relUrl }) {
     el('Music').setAttribute('aria-pressed', String(music));
     el('Effects').setAttribute('aria-pressed', String(!music));
     const names = music ? catalog.music_effects : catalog.preview_effects;
-    el('Effect').replaceChildren(...names.map(k => new Option(k === catalog.wave_effect ? 'Wave' : k, k)));
+    el('Effect').replaceChildren(...names.map(k => new Option(
+      k === catalog.wave_effect ? 'Wave' : k === 'Stream: Sync Beat' ? 'Sync Beat' : k, k)));
     if (!music) {
       for (const p of catalog.stream_presets || []) el('Effect').add(new Option(p.name, p.id));
     }

@@ -312,6 +312,39 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.runtime.playback_status())["state"], "stopped")
             self.assertFalse((await self.right.snapshot())["on"])
 
+    async def test_sync_beat_uses_one_clock_for_both_outputs_without_audio(self):
+        effect = "Stream: Sync Beat"
+        catalog = await self.runtime.space_catalog()
+        self.assertIn(effect, catalog["preview_effects"])
+        self.assertIn(effect, catalog["fixed_color_effects"])
+        self.assertNotIn(effect, catalog["music_effects"])
+        style = {"speed": 0, "custom_colors": [[255, 0, 0]]}
+        cyan, white, dark = (0, 160, 180), (128, 128, 128), (0, 0, 0)
+        render = self.plan.renderer(effect, style=style)
+        for t, color in ((0, cyan), (.249, cyan), (.25, dark), (1, white), (2, white),
+                         (3.125, white), (3.95, dark), (4, cyan), (3601, white), (3604, cyan)):
+            self.assertEqual(render(t), [color, color])
+        clip = self.plan.preview(effect, style={"speed": 100})
+        expected = b"".join(bytes(color * 2) * 4 + bytes(dark * 2) * 11
+                            for color in (cyan, white, white, white))
+        self.assertEqual(clip, expected)
+
+        for device in (self.left, self.right):
+            await device.command({"brightness": 100})
+        with patch("wavefront.engine.playback.time") as clock:
+            clock.monotonic.return_value = 10.
+            started = await self.runtime.start_space(self.selection, revision=self.revision,
+                                                     effect=effect, style=style)
+            try:
+                for offset, color in ((.1, cyan), (.5, dark), (1.1, white), (8.1, cyan), (8.7, dark)):
+                    clock.monotonic.return_value = 10. + offset
+                    status = await self.wait_for(lambda s: s["state"] == "playing"
+                                                 and all(o.last_frame == (color,) for o in self.outputs))
+                    self.assertEqual(status["session_id"], started["session_id"])
+                    self.assertEqual(status["inputs"], {})
+            finally:
+                await self.runtime.stop_space(started["session_id"])
+
     async def test_stalled_output_joins_current_tick_and_wave_travels_one_meter_in_half_a_second(self):
         waiting, resume = threading.Event(), threading.Event()
         left, right = self.outputs
