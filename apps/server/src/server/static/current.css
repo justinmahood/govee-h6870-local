@@ -268,6 +268,15 @@ select { width:100%; margin:10px 0 22px }
 @media(max-width:1259px) {
   [data-workspace=control] #effectPanel:has(#adjust[aria-expanded=false]) #adjustments { display:none }
 }
+/* Keep the tabs reachable while the page itself scrolls through a long list. */
+@media(max-width:1259px) and (min-height:540px) {
+  #effectTabs { position:sticky; top:58px; z-index:1; box-shadow:0 0 0 5px var(--bg) }
+}
+@media(max-width:980px) and (min-height:540px) {
+  main:has(#stage:not([hidden],.expanded)) #effectTabs {
+    top:calc(var(--header-height,52px) + var(--selection-height,98px));
+  }
+}
 @media(min-width:1260px) {
   [data-workspace=control] main { grid-template-columns:minmax(320px,1fr) minmax(670px,1.86fr); --pad:clamp(18px,1.5vw,30px) }
   [data-workspace=control] #inspector {
