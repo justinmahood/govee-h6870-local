@@ -27,8 +27,8 @@ function currentOutput(row) {
 
 function createCurrentState() {
   const rows = new Map(), spaces = new Map();
-  let primary = [], revision, runs = [], external = [], sessions = [];
-  let connected = false, syncing = false;
+  let primary = [], revision, runs = [], external = [], sessions = [], recent = [];
+  let connected = false, syncing = false, ready = false;
 
   function setTargets(targets) {
     primary = targets.primary;
@@ -43,8 +43,10 @@ function createCurrentState() {
     if (snapshot) {
       connected = true;
       syncing = false;
+      ready = false;
       rows.clear();
       sessions = [];
+      recent = [];
       runs = event.active_runs || [];
       external = event.external_controls || [];
       setTargets(event.light_targets || {primary: [], spaces: []});
@@ -74,7 +76,9 @@ function createCurrentState() {
     const members = ids.map(key => ({id: 'device:' + key, ...currentOutput(rows.get('device:' + key))}));
     const first = members[0];
     const mixed = members.some(m => m.title !== first.title || m.session !== first.session ||
-      m.owner !== first.owner || m.source?.kind !== first.source?.kind);
+      m.owner !== first.owner || m.source?.kind !== first.source?.kind ||
+      m.row?.mode === 'color' && String(m.row.rgb) !== String(first.row?.rgb) ||
+      m.row?.mode === 'white' && m.row.kelvin !== first.row?.kelvin);
     // A saved layout can be edited while a session keeps its original outputs.
     // Never advertise its permissions on the replacement membership.
     const pinned = !syncing && (external.find(c => c.owner_target_id === id) ||
@@ -108,6 +112,9 @@ function createCurrentState() {
     receive, describe,
     get connected() { return connected; },
     get syncing() { return syncing; },
+    get ready() { return ready && connected && !syncing; },
+    get registry() { return {runs, external, sessions, recent}; },
+    invalidate() { syncing = true; },
     get revision() { return revision; },
     get primary() { return primary.filter(id => rows.has(id)); },
     get secondary() { return [...rows.keys()].filter(id => !primary.includes(id)); },
@@ -115,11 +122,10 @@ function createCurrentState() {
     get defaultId() { return this.primary[0] || this.spaces[0] || this.secondary[0]; },
     disconnect() { connected = false; },
     reconcile(info, playback) {
-      if (info) {
-        runs = info.active_runs || [];
-        external = info.external_controls || [];
-      }
+      if (info?.live_displays) receive({...info, type: 'snapshot'});
       sessions = playback.sessions || [];
+      recent = playback.recent || [];
+      ready = true;
       syncing = false;
     },
   };

@@ -2111,6 +2111,74 @@ test('Control follows the owner and returns to the same display without writes',
   await runBrowserPages(t, {'/next': html}, ['/next?target=display%3Atree'], '/ingress/key');
 });
 
+function exerciseControlEdits(initial, replacement, catalog) {
+  let socket, info = initial;
+  const writes = [];
+  window.WebSocket = class {
+    constructor() { socket = this; }
+    emit(event) { this.onmessage({data: JSON.stringify(event)}); }
+  };
+  window.fetch = async (url, options = {}) => {
+    if (!url.startsWith('./api/')) throw new Error('Non-relative API URL');
+    const path = url.slice(6);
+    const body = options.body && JSON.parse(options.body);
+    if (body) {
+      writes.push({path, body});
+      for (const row of info.live_displays) if (row.id !== 'device:lamp') row.brightness = body.brightness;
+    }
+    const data = {info, spaces: catalog, displays: {devices: [], displays: []}, playback: {sessions: []}};
+    return {ok: true, json: async () => structuredClone(data[path] || {})};
+  };
+  addEventListener('load', async () => {
+    const get = id => document.getElementById(id);
+    const wait = () => new Promise(resolve => setTimeout(resolve, 160));
+    const check = (test, message) => { if (!test) throw new Error(message); };
+    try {
+      socket.emit(initial);
+      await wait();
+      const input = get('brightness');
+      const update = () => {
+        input.value = 46;
+        input.dispatchEvent(new Event('input'));
+        input.dispatchEvent(new Event('change'));
+      };
+      check(!input.matches(':disabled'), 'control locked');
+      update();
+      await wait();
+      check(writes.length === 1 && writes[0].path === 'displays/display%3Atree/live/command', 'wrong destination');
+      check(writes[0].body.if_control === 'original' && writes[0].body.brightness === 46, 'missing guard');
+      get('undo').click();
+      await wait();
+      check(writes.length === 2 && writes[1].body.brightness === 75, 'missing inverse');
+      input.dispatchEvent(new PointerEvent('pointerdown'));
+      info = replacement;
+      socket.emit(info);
+      await wait();
+      update();
+      await wait();
+      check(writes.length === 2, 'sent a stale drag to a new owner');
+      check(input.matches(':disabled') && get('undo').disabled, 'old controls still usable');
+      document.body.dataset.result = 'pass';
+    } catch (error) {
+      document.body.dataset.result = error.stack;
+    }
+  });
+}
+
+test('Control sends a guarded brightness edit and Undo, dropping a drag interrupted by music', browser, async t => {
+  const {snapshot, tree, strands, wave, music} = require('./current_fixture');
+  const assets = path.resolve(__dirname, '../apps/server/src/server/static');
+  const initial = snapshot(wave);
+  for (const row of initial.live_displays) row.brightness = 75;
+  const catalog = {display_revision: 'd1', revision: 'v1', preview_effects: ['3D: Rings'],
+    displays: [{id: tree, device_ids: strands, complete: true}], spaces: [], palettes: {Default: []}};
+  const data = [initial, snapshot(null, music), catalog].map(v => JSON.stringify(v)).join(',');
+  const script = '(' + exerciseControlEdits + ')(' + data + ')';
+  const html = fs.readFileSync(path.join(assets, 'current.html'), 'utf8')
+    .replace('<head>', '<head><script>' + script + '</script>');
+  await runBrowserPages(t, {'/next': html}, ['/next?target=display%3Atree'], '/ingress/key');
+});
+
 function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', transport = installTransport, suffix = '') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));

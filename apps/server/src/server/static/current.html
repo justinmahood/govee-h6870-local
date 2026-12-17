@@ -12,14 +12,19 @@
   <script defer src="./static/current_state.js"></script>
   <script defer src="./static/current_connection.js"></script>
   <script defer src="./static/current_stage.js"></script>
+  <script defer src="./static/home_library.js"></script>
+  <script defer src="./static/current_commands.js"></script>
+  <script defer src="./static/current_music.js"></script>
+  <script defer src="./static/current_editor.js"></script>
   <script defer src="./static/current.js"></script>
 </head>
 <body>
   <header>
     <strong><img src="./static/icon.png" alt="">Wavefront</strong>
     <span>Control</span>
-    <div><span id="connection" role="status">Connecting…</span><span class="badge">Read only</span></div>
+    <div><span id="connection" role="status">Connecting…</span><button id="undo" disabled>↶ Undo</button></div>
   </header>
+  <button id="notice" role="status" hidden></button>
   <div id="workspace">
     <aside aria-label="Select lights" id="sidebar"></aside>
     <main>
@@ -41,11 +46,55 @@
         <div class="playing">
           <canvas id="cover" aria-hidden="true"></canvas>
           <div aria-live="polite"><h2 id="effect"></h2><span id="source"></span></div>
+          <button id="stop" class="pill" hidden>Stop</button>
         </div>
         <div id="owners"></div>
         <div id="interruptions"></div>
         <dl id="settings"></dl>
-        <div id="access"></div>
+        <button id="retrySave" hidden>Settings weren’t saved · Retry save</button>
+        <p id="access"></p>
+        <button class="primary" id="take" hidden></button>
+        <section id="response" hidden>
+          <button id="returnLive">‹ Back to Control</button>
+          <h3 id="musicTitle"></h3>
+          <p id="musicStatus"></p>
+          <a id="musicLink">Destination settings</a>
+        </section>
+        <fieldset id="controls" disabled>
+          <div class="level" id="powerRow">
+            <button id="power" class="pill" type="button"></button>
+            <label for="brightness">Brightness</label><output for="brightness" id="level"></output>
+            <input type="range" min="1" max="100" id="brightness">
+          </div>
+          <div id="effectTools">
+            <button id="browse" aria-haspopup="dialog">All effects</button>
+            <button id="palette" aria-haspopup="dialog"><span class="swatches"></span><span id="paletteName"></span></button>
+          </div>
+          <div id="effects" aria-label="Choose an effect"></div>
+          <div id="rate" class="level" hidden>
+            <label for="speed">Speed</label><output for="speed" id="units"></output>
+            <input type="range" id="speed">
+          </div>
+          <label id="pulseOrigin" hidden>Pulse from<select id="origin"></select></label>
+          <section class="solids" id="solids">
+            <div class="eyebrow">Solid color</div>
+            <div id="colors">
+              <label class="color-wheel" title="Choose a color"><input id="color" type="color" aria-label="Choose a solid color"></label>
+            </div>
+            <div class="level" id="whiteRow" hidden>
+              <label for="kelvin">White</label><output for="kelvin" id="temperature"></output>
+              <input type="range" id="kelvin">
+            </div>
+            <button id="recall" hidden>Recall saved color and brightness</button>
+            <select id="scene" aria-label="Onboard scene" hidden></select>
+          </section>
+        </fieldset>
+        <nav id="tools" aria-label="More tools">
+          <button id="music">Music response</button>
+          <a id="mapLink"></a>
+          <a id="designerLink">Designer</a>
+          <a href="./home#setup">Devices</a>
+        </nav>
       </section>
       <section id="outputs" hidden>
         <h2>Output details</h2>
@@ -56,6 +105,34 @@
   <dialog id="picker" aria-labelledby="picker-title">
     <div class="dialog-title"><h2 id="picker-title">Choose lights</h2><button id="close" aria-label="Close">×</button></div>
     <div id="choices"></div>
+  </dialog>
+  <dialog id="libraryDialog" aria-labelledby="libraryTitle">
+    <div class="sheet-heading"><h2 id="libraryTitle">Effects</h2><button class="close" aria-label="Close effects">×</button></div>
+    <input id="findEffect" type="search" aria-label="Search effects" placeholder="Search effects">
+    <div id="collections"></div>
+  </dialog>
+  <dialog id="paletteDialog" aria-labelledby="paletteTitle">
+    <div class="sheet-heading"><h2 id="paletteTitle">Palette</h2><button class="close" aria-label="Close palettes">×</button></div>
+    <div id="paletteList"></div>
+    <div class="palette-heading"><h3>Custom colors</h3><button id="copyPalette">Copy selected</button></div>
+    <div id="customSet"></div>
+    <div id="colorEdit">
+      <input id="swatchInput" type="color" aria-label="Edit selected color">
+      <input id="swatchHex" type="text" autocomplete="off" spellcheck="false" aria-label="Hex color" maxlength="7" pattern="#?[a-fA-F0-9]{6}">
+      <button id="moveLeft" aria-label="Move color left">←</button>
+      <button id="moveRight" aria-label="Move color right">→</button>
+      <button id="removeColor" aria-label="Remove color">−</button>
+    </div>
+    <button id="useColors">Use custom palette</button>
+  </dialog>
+  <dialog id="review" aria-labelledby="reviewTitle">
+    <h2 id="reviewTitle"></h2>
+    <div id="impact"></div>
+    <label id="newEffect">Start on <strong id="destination"></strong>
+      <select id="replacement" aria-label="New effect"></select>
+    </label>
+    <button id="confirm" class="primary"></button>
+    <button id="cancel">Cancel</button>
   </dialog>
 </body>
 </html>

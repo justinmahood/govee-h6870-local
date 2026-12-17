@@ -6,7 +6,7 @@ async function readCurrent(path, signal) {
   return response.json();
 }
 
-// One read-only stream. A new event invalidates both halves of an in-flight
+// One event stream. A new event invalidates both halves of an in-flight
 // read, including when recovery replaces the snapshot on the same socket.
 function followCurrent(state, render) {
   const url = new URL('./ws', location.href);
@@ -78,7 +78,7 @@ function followCurrent(state, render) {
   }
 
   connect();
-  return () => {
+  const stop = () => {
     stopped = true;
     clearTimeout(retry);
     clearTimeout(deadline);
@@ -87,4 +87,13 @@ function followCurrent(state, render) {
     socket = null;
     state.disconnect();
   };
+  // A command can settle without a socket event (including a stale guard).
+  stop.refresh = () => {
+    if (!state.connected || stopped) return;
+    cancelRefresh();
+    state.invalidate();
+    render();
+    reconcile(false);
+  };
+  return stop;
 }

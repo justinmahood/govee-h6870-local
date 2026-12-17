@@ -52,7 +52,7 @@ async def handle_home(_req: web.Request) -> web.Response:
 
 
 async def handle_next(_req: web.Request) -> web.Response:
-    """Read-only Control development page, independent of the launch routes."""
+    """Opt-in Control client, independent of the launch routes."""
     return await _serve_asset("current.html", "text/html")
 
 

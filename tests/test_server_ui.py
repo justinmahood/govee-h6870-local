@@ -66,7 +66,8 @@ class TestServerUI(AioHTTPTestCase):
         self.assertNotIn("./static/home.js", html)
         self.assertNotIn("./static/app.js", html)
         for name in ("current.css", "control.js", "home_stage.js", "current_state.js",
-                     "current_connection.js", "current_stage.js", "current.js"):
+                     "current_connection.js", "current_stage.js", "home_library.js", "current_commands.js",
+                     "current_music.js", "current_editor.js", "current.js"):
             with self.subTest(asset=name):
                 self.assertIn(f"./static/{name}", html)
                 response = await self.client.get(f"/static/{name}")

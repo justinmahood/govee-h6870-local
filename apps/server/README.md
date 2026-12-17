@@ -15,13 +15,15 @@ Follow the [virtual tree walkthrough](../../docs/STANDALONE.md#try-a-virtual-tre
 
 ## Review the new Control page
 
-Open `/next` on a running server. This development page reads the engine state without sending light commands. The existing launch, Home and Advanced routes are unchanged. Select a display or Space from the heading or the desktop list. Copy the URL to reopen the same full target ID, for example `/next?target=device%3Atree`.
+Open `/next` on a running server. **Control now writes to the connected engine.** Use a separate [virtual tree](../../docs/STANDALONE.md#try-a-virtual-tree) for experiments. The launch, Home and Advanced routes are unchanged. Select a display or Space from the heading or the desktop list. Copy the URL to reopen the same full target ID, for example `/next?target=device%3Atree`.
 
-Use a second client with the [virtual tree](../../docs/STANDALONE.md#try-a-virtual-tree) to start or interrupt playback. **View Space** follows the current owner. Back returns to the selected display. Output details show the driver on each device. A previous effect that can return is listed separately. A removed selection stays unavailable until you choose another one.
+Start an effect on a Space and open one member. **View Space** follows the current owner. Back returns to the selected display. **Take over display** reviews which playback will end before starting a separate effect. Returning to the Space offers the inverse review. **Music response** changes the destination’s saved preferences and can also change a song’s current effect. It leaves the music transport and visibility settings alone.
+
+Effect choices apply immediately. A slider sends one change on release. **Undo** is available for reversible brightness and effect changes while the target and playback still match. A removed selection stays unavailable until you choose another one.
 
 **Virtual output** uses sampled RGB frames from up to four virtual devices. **Saved layout** shows geometry only, including for physical devices and when reduced motion is enabled. The map uses the latest saved coordinates. A running program can still have earlier placements or membership.
 
-Run `node --test tests/test_current_state.js tests/test_device_ui.js` for ownership, reconnect, geometry and ingress checks. Install Chrome or set `CHROME_BIN` to include the browser journey.
+Run `node --test tests/test_current*.js tests/test_device_ui.js` for ownership, writes, reconnect, geometry and ingress checks. Install Chrome or set `CHROME_BIN` to include the browser journeys. See [the migration checklist](../../docs/UI_MIGRATION.md) for coverage and remaining work.
 
 ## Register a custom driver
 

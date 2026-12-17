@@ -16,6 +16,8 @@
     return el;
   };
 
+  const edit = createCurrentEditor(state, get, element, () => stop?.refresh());
+
   function select(id, from = null) {
     picker.close();
     if (id === selected) return;
@@ -123,25 +125,15 @@
     function field(label, value) {
       if (value != null && value !== '') settings.append(element('dt', label), element('dd', String(value)));
     }
-    const first = v.members[0];
-    const levels = new Set(v.members.map(m => m.row?.brightness));
-    const level = first?.row?.brightness;
-    field('Brightness', levels.size > 1 ? 'Mixed' : level == null ? '—' : level + '%');
-    if (!v.mixed && first && !first.off && v.title !== 'External frames') {
-      const metric = first.source?.speed_mps ?? v.playback?.speed_mps;
-      const style = v.playback?.style || (!v.space && v.owner === v.id ? v.target : null);
-      if (metric != null) field('Speed', metric + ' m/s');
-      else if (style?.speed != null && first.source?.effect_id) field('Speed', style.speed + '%');
-      if (first.source?.effect_id) field('Palette', style?.palette);
-      if (v.playback?.inputs?.audio) field('Audio input', v.playback.inputs.audio);
+    const first = v.members[0]?.row;
+    if (!v.mixed && first?.mode === 'color' && first.rgb) {
+      field('Color', '#' + first.rgb.map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase());
     }
+    if (!v.mixed && first?.mode === 'white') field('Temperature', first.kelvin + ' K');
+    if (v.playback?.inputs?.audio) field('Audio input', v.playback.inputs.audio);
     if (v.problem) field('Status', v.problem);
     if (v.actual) field('Running on', v.actual.join(', '));
-    const access = get('access');
-    const actions = {stop: 'Stop', edit: 'Edit effect', take_control: 'Take control'};
-    access.textContent = v.actions.length ? 'Engine permissions · ' +
-      v.actions.map(action => actions[action]).join(' · ') : '';
-    access.hidden = !access.textContent;
+    settings.hidden = !settings.childElementCount;
   }
 
   function render(refresh = false) {
@@ -168,6 +160,7 @@
     get('stage').hidden = !v || !online;
     get('inspector').hidden = get('outputs').hidden = !v;
     showStage(online && v, state.revision, refresh);
+    edit(selected, refresh);
     if (!online) {
       get('empty').textContent = v ? 'Connection lost. Showing the last known output.' : 'Waiting for the engine…';
     } else if (!v) {
@@ -182,9 +175,10 @@
     if (!v) { get('scope').textContent = ''; return; }
     const count = v.members.reduce((n, m) => n + (m.row?.capabilities?.pixel_count || 0), 0);
     get('scope').textContent = joined(numberOf(v.members.length, 'output'), count && numberOf(count, 'light'));
-    const owner = v.owner !== selected && state.describe(v.owner);
+    const owner = v.owner && v.owner !== selected && state.describe(v.owner);
     const source = owner ? (v.driver || 'Playing') + ' in ' + owner.name :
-      v.mixed ? 'See individual outputs' : v.driver || (v.title === 'Off' ? 'No active effect' : 'Playing');
+      v.mixed ? 'See individual outputs' : v.driver || (v.title === 'Off' ? 'No active effect' :
+        ['color', 'white'].includes(v.members[0]?.row?.mode) ? 'Steady' : 'Playing');
     get('effect').textContent = v.title;
     get('source').textContent = source;
     get('source').className = tone(v);
