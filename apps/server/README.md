@@ -17,13 +17,15 @@ Follow the [virtual tree walkthrough](../../docs/STANDALONE.md#try-a-virtual-tre
 
 Open `/next` on a running server. **Control now writes to the connected engine.** Use a separate [virtual tree](../../docs/STANDALONE.md#try-a-virtual-tree) for experiments. The launch, Home and Advanced routes are unchanged. Select a display or Space from the heading or the desktop list. Copy the URL to reopen the same full target ID, for example `/next?target=device%3Atree`.
 
-Start an effect on a Space and open one member. **View Space** follows the current owner. Back returns to the selected display. **Take over display** reviews which playback will end before starting a separate effect. Returning to the Space offers the inverse review. **Music response** changes the destination’s saved preferences and can also change a song’s current effect. It leaves the music transport and visibility settings alone.
+Start an effect on a Space and open one member. **View Space** follows the current owner. Back returns to the selected display. **Take over display** reviews which playback will end before starting a separate effect. Returning to the Space offers the inverse review. **Music effects** changes the destination’s saved preferences and can also change a song’s current effect. It leaves the music transport and visibility settings alone.
 
-Effect choices apply immediately. A slider sends one change on release. **Undo** is available for reversible brightness and effect changes while the target and playback still match. A removed selection stays unavailable until you choose another one.
+Open **Effects** to play an effect immediately. Switch to **Music effects** to choose what runs when Music Assistant sends music to this display or Space. With music playing, a choice applies to this song and future music. Control opens on Music effects when the selected destination is already playing music. The tabs stay put when playback changes. Switching tabs leaves playback alone.
+
+On a phone, tap the map to expand it and **Adjust** to change the selected effect’s settings. On a wide screen, the settings sit beside the catalog. A slider sends one change on release. **Undo** is available for reversible brightness and effect changes while the target and playback still match. A removed selection stays unavailable until you choose another one.
 
 **Virtual output** uses sampled RGB frames from up to four virtual devices. **Saved layout** shows geometry only, including for physical devices and when reduced motion is enabled. The map uses the latest saved coordinates. A running program can still have earlier placements or membership.
 
-**Facing angle** turns directional effects on the selected target. In **Music response**, raise **Sensitivity** to react to quieter passages or raise **Smoothing** to soften changes in level. These controls save on release. A Space has its own tuning. Editing it keeps the song and playback session running.
+**Facing angle** turns directional effects on the selected target. In **Music effects**, raise **Sensitivity** to react to quieter passages or raise **Smoothing** to soften changes in level. These controls save on release. A Space has its own tuning. Editing it keeps the song and playback session running.
 
 **Edit a copy** opens Library. Pick a palette and speed, rotate the private preview and save a look. Only **Use on** changes the named target. The separate Designer tool has an explicit live output switch for testing layered presets. Changing its destination turns that switch off.
 
