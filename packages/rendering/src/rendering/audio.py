@@ -63,6 +63,15 @@ class RenderTuning:
         return self.music_smoothing / 100
 
 
+def _apply_gain(level: float, gain: float) -> float:
+    """Boost quiet input without flattening everything above 1 / gain."""
+    if gain <= 1.0:
+        return min(1.0, max(0.0, level * gain))
+    level = min(1.0, max(0.0, level))
+    # Slope at silence is gain. The curve rises strictly up to full scale.
+    return level * gain / (1.0 + (gain - 1.0) * level)
+
+
 class AudioEnvelope:
     """Continuous levels belong to one renderer, never to the shared input."""
 
@@ -85,7 +94,7 @@ class AudioEnvelope:
         alpha = max(0.0, min(0.95, float(smoothing)))
         # Asymmetric envelope: fast attack on hits, smooth configurable decay
         def _env(prev: float, target: float) -> float:
-            scaled = min(1.0, max(0.0, target * gain))
+            scaled = _apply_gain(target, gain)
             if scaled >= prev:
                 att = alpha * 0.35
                 return prev * att + scaled * (1.0 - att)
@@ -98,14 +107,15 @@ class AudioEnvelope:
         spec_in = raw.spectrum if len(raw.spectrum) == SPECTRUM_BINS else [0.0] * SPECTRUM_BINS
         self._env_spec = [_env(self._env_spec[i], spec_in[i]) for i in range(SPECTRUM_BINS)]
 
+        flash_gain = 0.65 + 0.35 * gain
         return AudioState(
             loudness=self._env_loud,
             bass=self._env_bass,
             mids=self._env_mids,
             highs=self._env_highs,
             spectrum=list(self._env_spec),
-            peak_flash=min(1.0, raw.peak_flash * (0.65 + 0.35 * gain)),
-            downbeat_flash=min(1.0, raw.downbeat_flash * (0.65 + 0.35 * gain)),
+            peak_flash=_apply_gain(raw.peak_flash, flash_gain),
+            downbeat_flash=_apply_gain(raw.downbeat_flash, flash_gain),
             album_colors=raw.album_colors,
             title=raw.title,
             artist=raw.artist,

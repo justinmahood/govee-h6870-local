@@ -8,7 +8,7 @@ import unittest
 from aiohttp.test_utils import TestClient, TestServer
 
 from wavefront.engine import AudioState, EngineConfig, EngineRuntime, LayoutConflictError
-from wavefront.rendering.audio import RenderTuning, SpatialMusicRenderer
+from wavefront.rendering.audio import AudioEnvelope, RenderTuning, SpatialMusicRenderer
 from wavefront.server import create_app
 
 
@@ -47,7 +47,9 @@ class TestTargetTuning(unittest.IsolatedAsyncioTestCase):
                 await wait_for_level(55, 75)
                 control = channel.status()["control"]
                 await tree.command({"music_sensitivity": 280})
-                await wait_for_level(250, 255)
+                await wait_for_level(209, 214)
+                sample.loudness = sample.bass = .85
+                await wait_for_level(254, 255)
                 self.assertEqual(channel.status()["control"], control)
                 self.assertEqual((await engine.devices["a"].snapshot())["music_sensitivity"], 100)
 
@@ -99,6 +101,53 @@ class TestTargetTuning(unittest.IsolatedAsyncioTestCase):
             info = await (await client.get("/api/info")).json()
             self.assertEqual(info["light_targets"]["spaces"][0]["front_yaw_deg"], 15)
 
+    def test_sensitivity_preserves_levels_and_transient_strength(self):
+        for gain in (.45, 1., 1.88, 3.):
+            with self.subTest(gain=gain):
+                envelope = AudioEnvelope()
+                previous = previous_flash = -1.
+                for step in range(101):
+                    level = step / 100
+                    raw = AudioState(loudness=level, bass=level, mids=level, highs=level,
+                                     spectrum=[level] * 16, peak_flash=level, downbeat_flash=level)
+                    shaped = envelope.shape(raw, gain, 0)
+                    self.assertEqual([shaped.bass, shaped.mids, shaped.highs, *shaped.spectrum],
+                                     [shaped.loudness] * 19)
+                    self.assertEqual(shaped.peak_flash, shaped.downbeat_flash)
+                    self.assertGreater(shaped.loudness, previous)
+                    self.assertGreater(shaped.peak_flash, previous_flash)
+                    if gain <= 1:
+                        self.assertEqual(shaped.loudness, level * gain)
+                        self.assertEqual(shaped.peak_flash, level * (.65 + .35 * gain))
+                    elif step in (0, 100):
+                        self.assertEqual(shaped.loudness, level)
+                        self.assertEqual(shaped.peak_flash, level)
+                    else:
+                        self.assertGreater(shaped.loudness, level)
+                        self.assertGreater(shaped.peak_flash, level)
+                    previous, previous_flash = shaped.loudness, shaped.peak_flash
+
+    def test_music_dynamics_at_tree_settings(self):
+        # With hard clipping at 188%, both the verse and the beat rendered at 255.
+        for name in ("Album Pulse", "3D Candy Spin"):
+            for gain in (100, 188, 300):
+                with self.subTest(effect=name, sensitivity=gain):
+                    settings = RenderTuning(-180, gain, 35)
+                    renderer = SpatialMusicRenderer([(1., 0., 0.)], name, palette=[(255, 0, 0)],
+                                                    tuning=lambda: settings)
+                    levels = []
+                    for i, level in enumerate((.45, .85, .45, .85)):
+                        sample = AudioState(playing=True, loudness=level, bass=level)
+                        for tick in range(10):
+                            frame = renderer.render(sample, (10 * i + tick) / 30)
+                        levels.append(frame[0][0])
+                    if gain == 100:
+                        self.assertEqual(levels, [164, 255, 164, 255])
+                    else:
+                        for verse, beat in zip(levels[::2], levels[1::2]):
+                            self.assertGreater(verse, 164)
+                            self.assertGreater(beat - verse, 20)
+
     def test_envelope_gain_decay_pulse_and_live_rotation(self):
         points = [(1., 0., 0.), (0., 1., .5), (-1., 0., 1.)]
         settings = RenderTuning(0, 100, 0)
@@ -109,7 +158,7 @@ class TestTargetTuning(unittest.IsolatedAsyncioTestCase):
         pulse.observe(beat, .5)
         self.assertEqual(pulse.render(beat, .5)[0], (255, 0, 0))
         effect = SpatialMusicRenderer(points, "Album Pulse", tuning=lambda: settings)
-        self.assertEqual(effect.render(beat, 1)[0][0], 255)
+        self.assertEqual(effect.render(beat, 1)[0][0], 215)
         settings = RenderTuning(0, 200, 95)
         quiet = AudioState(album_colors=[(255, 0, 0)])
         self.assertGreater(effect.render(quiet, 2)[0][0], 200)

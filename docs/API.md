@@ -423,6 +423,8 @@ For a music preview choose a name from `music_effects`. The same preview endpoin
 
 ### Target tuning
 
+Sensitivity is a percentage. At 100 the input levels pass through unchanged before smoothing. Lower settings attenuate linearly. Above 100, quiet sounds get the largest relative boost. Stronger signals approach full scale gradually, preserving differences between moderate and strong beats. Individual effects can still reach full brightness. Smoothing controls how quickly levels fall between beats.
+
 When `GET /api/spaces` reports `playback_tuning: true`, Wavefront uses the target's facing angle, sensitivity and smoothing for direct rendering, coordinated playback, Music Assistant and private previews. Audio-reactive presets use the same gain and smoothing. The settings are independent of the selected effect, input and session.
 
 - Read the three fields on a live display or on a saved Space in `light_targets.spaces`. Use the live display command for a device or display.
