@@ -2505,3 +2505,120 @@ async function exerciseDisplaySetup() {
 
 test('Setup edits a scanned display in place and creates ordered strand and point displays',
   browser, t => runBrowser(t, exerciseDisplaySetup, true, 'home.html', homeTransport, '#setup'));
+
+function exerciseEffectTabs(playing, incoming, catalog, music) {
+  let socket, info = playing, delay, fail = false;
+  const writes = [];
+  window.WebSocket = class {
+    constructor() { socket = this; }
+    publish(value) {
+      info = value;
+      this.onmessage({data: JSON.stringify(value)});
+    }
+  };
+  window.fetch = async (url, options = {}) => {
+    const path = url.slice('./api/'.length);
+    const sessions = info.active_runs.map(run => ({session_id: run.playback_id, state: run.phase,
+      target_id: run.owner_target_id, device_ids: run.device_ids, effect: run.effect, speed_mps: 1}));
+    const data = {info, playback: {sessions}, spaces: catalog,
+      displays: {devices: [], displays: []}, 'sendspin/targets': music};
+    if (options.body) {
+      const body = JSON.parse(options.body);
+      writes.push({path, method: options.method, body});
+      if (path === 'sendspin/targets') {
+        Object.assign(music.targets.find(row => row.id === body.id), {effect: body.effect});
+        music.revision += '1';
+      }
+    } else if (path === 'sendspin/targets') {
+      if (delay) await delay;
+      if (fail) return {ok: false};
+    }
+    return {ok: true, json: async () => structuredClone(data[path] || {})};
+  };
+  addEventListener('load', async () => {
+    const get = id => document.getElementById(id);
+    const wait = (ms = 150) => new Promise(resolve => setTimeout(resolve, ms));
+    const check = (ok, note) => { if (!ok) throw new Error(note); };
+    const selected = id => get(id).getAttribute('aria-selected') === 'true' && get(id).tabIndex === 0;
+    const pick = value => get('effects').querySelector('[value="' + value + '"]');
+    try {
+      socket.publish(playing);
+      await wait();
+      check(selected('regular') && pick('Stream: Sync Beat') && !pick('Bass Pulse'), 'initial catalog');
+      let release;
+      delay = new Promise(resolve => { release = resolve; });
+      get('music').click();
+      check(selected('music') && get('controls').hidden, 'exposed regular effects while loading music');
+      get('regular').click();
+      release();
+      delay = null;
+      await wait(10);
+      check(selected('regular') && !pick('Bass Pulse'), 'late target response replaced the tab');
+      fail = true;
+      get('music').click();
+      await wait(10);
+      check(!get('retryMusic').hidden && get('controls').hidden, 'failed request exposed stale tiles');
+      fail = false;
+      get('retryMusic').click();
+      await wait(10);
+      check(selected('music') && pick('Bass Pulse') && !pick('Stream: Sync Beat'), 'wrong music catalog');
+      check(get('effect').textContent === 'Wave' && !get('stop').hidden && !writes.length, 'lost live header');
+      const first = get('effects').querySelector('button');
+      check(first === pick('Bass Pulse') && pick('3D: Rings') && get('effects').querySelector('p'),
+        'saved effect or non-reactive choices missing');
+      pick('3D Spectrum').click();
+      await wait(20);
+      check(get('effects').querySelector('button') === first, 'catalog moved after an edit');
+      check(writes.length === 1 && writes[0].path === 'sendspin/targets' && writes[0].method === 'PUT' &&
+        writes[0].body.id === 'display:tree' && writes[0].body.enabled && writes[0].body.revision === 'm1' &&
+        writes[0].body.effect === '3D Spectrum' && get('effect').textContent === 'Wave', 'changed playback');
+      get('music').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft'}));
+      check(selected('regular') && document.activeElement === get('regular'), 'tab keyboard navigation');
+      socket.publish(incoming);
+      await wait();
+      check(selected('regular') && get('controls').disabled && get('take').hidden, 'unexpected member controls');
+      get('owners').querySelector('button').click();
+      await wait(10);
+      check(selected('music') && get('choice').textContent === 'Bass Pulse' &&
+        get('effectHint').textContent.includes('this song'), 'Space did not default to live music');
+      get('take').click();
+      check(get('review').open, 'takeover should require review');
+      get('cancel').click();
+      pick('3D Spectrum').click();
+      await wait(20);
+      check(writes.length === 2 && writes[1].path === 'sendspin/targets' &&
+        writes[1].body.id === 'space:holiday' && writes[1].body.revision === 'm11', 'wrong live destination');
+      socket.publish(playing);
+      await wait();
+      check(selected('music') && !get('effectHint').textContent.includes('this song'), 'departure stole the tab');
+      socket.publish(incoming);
+      await wait();
+      get('sidebar').querySelector('[data-target="display:tree"]').click();
+      await wait(10);
+      check(selected('regular') && get('controls').disabled && writes.length === 2, 'member claimed Space music');
+      document.body.dataset.result = 'pass';
+    } catch (error) {
+      document.body.dataset.result = error.stack;
+    }
+  });
+}
+
+test('Control tabs separate current playback from music preferences and follow exact ownership on entry', browser, async t => {
+  const {snapshot, tree, strands, wave, music, group} = require('./current_fixture');
+  const assets = path.resolve(__dirname, '../apps/server/src/server/static');
+  const catalog = {display_revision: 'd1', revision: 'v1', preview_effects: [wave.effect, '3D: Rings', 'Stream: Sync Beat'],
+    wave_effect: wave.effect, pulse_effect: 'Bass Pulse', displays: [{id: tree, device_ids: strands, complete: true}],
+    spaces: [{id: 'holiday'}], palettes: {Default: []}};
+  const destination = (id, members, display_ids) => ({id, name: id, enabled: true, display_ids,
+    devices: members.map(id => ({id, sync_source: 'sendspin'})), effect: 'Bass Pulse',
+    style: {speed: 50, palette: 'Default', custom_colors: []}});
+  const preferences = {revision: 'm1', display_revision: 'd1', enabled: true,
+    effects: ['3D Spectrum', '3D Singing Tree', 'Album Pulse', 'Center Burst', 'Beat Scroll', '3D Bass VU',
+      'Bass Pulse', '3D: Rings'], targets: [destination(tree, strands, [tree]),
+      destination(group.id, group.member_ids, [tree, 'device:lamp'])]};
+  const data = [snapshot(wave), snapshot(null, music), catalog, preferences].map(v => JSON.stringify(v)).join(',');
+  const script = '(' + exerciseEffectTabs + ')(' + data + ')';
+  const html = fs.readFileSync(path.join(assets, 'current.html'), 'utf8')
+    .replace('<head>', '<head><script>' + script + '</script>');
+  await runBrowserPages(t, {'/next': html}, ['/next?target=display%3Atree'], '/ingress/key');
+});

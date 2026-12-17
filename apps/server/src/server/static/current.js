@@ -4,6 +4,12 @@
   const get = id => document.getElementById(id);
   const state = createCurrentState();
   const showStage = createCurrentStage(get('map'), get('reset'), get('evidence'));
+  const mapSize = get('mapSize');
+  mapSize.onclick = () => {
+    const expanded = get('stage').classList.toggle('expanded');
+    mapSize.setAttribute('aria-expanded', String(expanded));
+    mapSize.setAttribute('aria-label', expanded ? 'Collapse map' : 'Expand map');
+  };
   const picker = get('picker');
   const requested = () => new URL(location.href).searchParams.get('target');
   let selected = requested(), previous = history.state?.from, stop;

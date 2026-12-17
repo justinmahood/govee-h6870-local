@@ -4,7 +4,13 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
   const tools = get('controls'), undo = get('undo'), review = get('review');
   const effects = get('effects'), notice = get('notice');
   let context, selected, catalog, loading, busy = false, inverse, tileKey, gesture, modal;
-  let timeout, scenes, music, started;
+  const adjustments = get('adjustments'), power = get('powerRow');
+  const tabs = createEffectTabs(get, () => render(selected));
+  let timeout, scenes, playback, started;
+  get('adjust').onclick = () => {
+    const button = get('adjust');
+    button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+  };
 
   const studio = createWorkspaceLibrary(get, () => render(selected), (live, settings) => {
     navigate('control');
@@ -20,30 +26,8 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     get('lookName').focus();
   };
 
-  get('music').onclick = async () => {
-    const observed = context;
-    if (!observed?.ready || busy) return;
-    get('music').disabled = true;
-    try {
-      const data = await readCurrent('sendspin/targets', AbortSignal.timeout(8000));
-      if (context?.scope !== observed.scope || !context.ready || document.body.dataset.workspace !== 'control') return;
-      music = musicResponse(data, context);
-      inverse = null;
-      render(selected);
-      get('returnLive').focus({preventScroll: true});
-      get('response').scrollIntoView({block: 'center'});
-    } catch (error) {
-      message(error.message, true);
-    } finally {
-      get('music').disabled = !context?.ready;
-    }
-  };
-  get('returnLive').onclick = () => {
-    music = null;
-    render(selected);
-    get('choose').focus({preventScroll: true});
-  };
   get('origin').onchange = () => {
+    const music = context?.music;
     if (music) commit(context, {animation: {effect: music.effect, style: music.style, origin_id: get('origin').value}});
   };
 
@@ -77,9 +61,15 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     }
   }
 
+  // Live header controls still address the observed playback while the editor
+  // below them is configuring the destination's music preferences.
+  function currentFor(action) {
+    return action.light || action.stop || action.take || action.takeover || action.retry ? playback : context;
+  }
+
   async function commit(observed, action, reverting = false) {
     if (busy || !observed) return;
-    if (observed.signature !== context?.signature) {
+    if (observed.signature !== currentFor(action)?.signature) {
       message('The lights changed. Review the current output.', true);
       render(selected);
       return;
@@ -89,23 +79,25 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       return;
     }
     busy = true;
+    adjustments.disabled = power.disabled = get('browse').disabled = true;
+    get('music').disabled = get('regular').disabled = true;
     tools.disabled = undo.disabled = get('take').disabled = get('stop').disabled = get('retrySave').disabled = true;
     inverse = null;
     message('');
     try {
       if (observed.music && !action.tuning) {
         if (!context?.ready || observed.signature !== context.signature || !action.animation) {
-          throw new Error('Music settings changed. Reopen the response.');
+          throw new Error('Music settings changed. Check Music effects.');
         }
         const request = musicRequest(observed.music, action.animation, catalog.pulse_effect);
         const data = await sendControl(request);
-        if (context?.scope === observed.scope && music === observed.music) {
-          music = musicResponse(data, context);
-          message('Music response saved for ' + observed.view.name);
+        if (context?.music === observed.music) {
+          tabs.saved(observed.music, data, context);
+          message('Music effect saved for ' + observed.view.name);
         }
         return;
       }
-      const result = await runControl(observed, action, () => context);
+      const result = await runControl(observed, action, () => currentFor(action));
       if (action.animation && result.session_id && observed.view.id === selected) started = result.session_id;
       if (!reverting) inverse = controlUndo(observed, action);
       if (action.tuning && result.display?.unsaved_preferences) {
@@ -115,7 +107,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       else if (reverting) message('Undone on ' + observed.view.name);
       else if (result.display?.state_pending) message('Waiting for the lights to respond…');
     } catch (error) {
-      if (observed.music && !action.tuning) music = null;
+      if (observed.music && !action.tuning) tabs.failed(observed.music);
       const reason = error.name === 'TimeoutError' || error.name === 'TypeError' ?
         'Couldn’t confirm the result. Check the lights before trying again.' : error.message;
       message(observed.view.name + ' · ' + reason, true);
@@ -126,11 +118,12 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
   }
 
   undo.onclick = () => {
-    if (inverse && inverse.signature === context?.signature) commit(context, inverse.action, true);
+    const current = inverse && currentFor(inverse.action);
+    if (current && inverse.signature === current.signature) commit(current, inverse.action, true);
   };
-  get('retrySave').onclick = () => commit(context, {retry: true});
-  get('stop').onclick = () => commit(context, {stop: true});
-  get('power').onclick = () => commit(context, {light: {on: !allOn(context.view)}});
+  get('retrySave').onclick = () => commit(playback, {retry: true});
+  get('stop').onclick = () => commit(playback, {stop: true});
+  get('power').onclick = () => commit(playback, {light: {on: !allOn(playback.view)}});
   get('recall').onclick = () => commit(context, {light: {recall_saved_solid: true}});
   get('scene').onchange = event => {
     if (event.target.value) commit(gesture?.observed || context, {light: {scene: event.target.value}});
@@ -157,6 +150,9 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
   const library = createEffectLibrary(effect => choose(modal, effect), () => {
     if (modal) commit(modal, {animation: animation(modal, modal.effect, {...library.style}, modal.metric)});
   });
+  get('browse').addEventListener('click', () => {
+    if (context?.music) get('libraryTitle').textContent = 'Music effects';
+  });
   for (const button of [get('browse'), get('palette')]) {
     button.addEventListener('click', () => { modal = context; }, true);
   }
@@ -164,7 +160,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
   // Keep a drag bound to the original target even when socket events replace
   // the editor underneath it. Emit one write when the value is committed.
   function gestureStart(input) {
-    gesture = {input, observed: context};
+    gesture = {input, observed: input.id === 'brightness' ? playback : context};
   }
   for (const id of ['speed', 'brightness', 'kelvin', 'color', 'scene', ...Object.keys(tuningFields)]) {
     const input = get(id);
@@ -181,7 +177,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       if (id !== 'color') readout(id);
     };
     input.onchange = () => {
-      const c = gesture?.input === input ? gesture.observed : context;
+      const c = gesture?.input === input ? gesture.observed : id === 'brightness' ? playback : context;
       gesture = null;
       if (!c) return;
       const value = input.valueAsNumber;
@@ -205,7 +201,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
 
   function slider(id, value, min, max, step) {
     const input = get(id);
-    if (gesture?.input === input && gesture.observed?.signature === context.signature) return;
+    if (gesture?.input === input && gesture.observed?.signature === (id === 'brightness' ? playback : context).signature) return;
     input.min = min;
     input.max = max;
     input.step = step;
@@ -215,32 +211,49 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
   }
 
   function tiles(c, options, locked) {
-    const favorites = [catalog.wave_effect, '3D: Rings', '3D: Aurora', '3D: Spin', 'Stream: Twinkle', 'Stream: Fire'];
-    const names = [...new Set([...(c.music ? [] : favorites), ...options].filter(k => options.includes(k)))].slice(0, 6);
-    if (options.includes(c.effect) && !names.includes(c.effect)) names[names.length - 1] = c.effect;
-    const key = JSON.stringify([!!c.music, names]);
+    const favorites = [catalog.wave_effect, '3D: Rings', '3D: Aurora', '3D: Spin', 'Stream: Twinkle',
+      'Stream: Fire', 'Stream: Sync Beat', '3D: Matrix', '3D: Snow'];
+    const names = [...new Set([...(c.music ? [] : favorites.filter(k => options.includes(k))), ...options])];
+    if (c.privateCopy && names.length > 6) {
+      names.length = 6;
+      if (options.includes(c.effect) && !names.includes(c.effect)) names[5] = c.effect;
+    }
+    const key = JSON.stringify([c.view.id, !!c.music, names]);
     if (key !== tileKey) {
       tileKey = key;
       effects.replaceChildren();
-      for (const name of names) {
+      effects.scrollTop = 0;
+      // Music Assistant also accepts ordinary animations. Keep them available
+      // after the reactive choices without suggesting that they follow the beat.
+      const plain = c.music ? names.filter(name => catalog.preview_effects.includes(name)) : [];
+      const firstPlain = plain[0];
+      const reactive = plain.length ? names.filter(name => !plain.includes(name)) : names;
+      // Surface an existing choice on entry without moving the next button
+      // under a finger after each edit. Keep ordinary animations in their group.
+      const index = reactive.indexOf(c.effect);
+      if (index >= 6) reactive.unshift(...reactive.splice(index, 1));
+      for (const name of [...reactive, ...plain]) {
+        if (name === firstPlain) {
+          effects.append(element('p', 'Also available during music · These effects run independently of the beat.'));
+        }
         const button = element('button', library.label(name));
         const canvas = element('canvas');
         canvas.setAttribute('aria-hidden', 'true');
-        paintCover(canvas, name === catalog.wave_effect ? 'Wave' : name, true);
+        paintCover(canvas, name === catalog.wave_effect ? 'Wave' : name);
         button.prepend(canvas);
         button.value = name;
         button.onclick = () => choose(context, name);
         effects.append(button);
       }
     }
-    for (const tile of effects.children) {
+    for (const tile of effects.querySelectorAll('button')) {
       tile.setAttribute('aria-pressed', String(tile.value === c.effect));
       tile.disabled = locked;
     }
   }
 
   get('take').onclick = () => {
-    modal = context;
+    modal = playback;
     const {view, claims, take, visitors} = modal;
     get('reviewTitle').textContent = get('take').textContent + '?';
     const impact = get('impact');
@@ -305,15 +318,16 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     get('scenesLink').href = link('scenes');
     get('scenesLink').hidden = !view.target.capabilities?.onboard_scenes || copying;
     get('speechLink').hidden = get('inputsLink').hidden = get('renderLink').hidden = view.space || view.target.fixed || copying;
-    get('music').hidden = get('mapLink').hidden = get('editCopy').hidden = get('playbackLink').hidden = copying;
+    get('mapLink').hidden = get('editCopy').hidden = get('playbackLink').hidden = copying;
   }
 
   function render(id, reload = false) {
     const view = state.describe(id);
     const copying = document.body.dataset.workspace === 'library';
     const live = document.body.dataset.workspace === 'control';
-    if (selected !== id || !state.connected || !live) {
-      music = null;
+    const reset = selected !== id || !state.connected || !live || !view;
+    if (reset) {
+      get('adjust').setAttribute('aria-expanded', 'false');
       inverse = null;
       started = null;
       if (selected !== id || !state.connected) message('');
@@ -326,7 +340,9 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     }
     if (view) links(view);
     if (state.connected && !catalog && !loading) load();
-    context = currentControl(state, id, catalog);
+    playback = currentControl(state, id, catalog);
+    const music = tabs.update(playback, live, reset, busy);
+    context = playback;
     if (started && state.ready) {
       const result = state.registry.recent.find(s => s.session_id === started);
       if (result?.state === 'failed') message(result.error || 'Playback failed. Check the outputs.', true);
@@ -337,20 +353,19 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     for (const name of ['now', 'owners', 'interruptions', 'settings']) get(name).hidden = copying ||
       name === 'settings' && !get(name).childElementCount;
     get('privateActions').hidden = get('copy').hidden = get('collection').hidden = !copy;
-    if (music && context?.scope !== music.scope) music = null;
-    if (music) {
-      context = {...context, music, effect: music.effect, style: music.style, metric: music.metric,
-        signature: JSON.stringify([music.scope, music.revision, context.tuningSignature]), canWrite: true, editable: true, free: false,
-        stop: false, take: false, takeover: false};
+    if (music && playback) {
+      context = {...playback, music, effect: music.effect, style: music.style, metric: music.metric,
+        signature: JSON.stringify([music.scope, music.revision, playback.tuningSignature]),
+        canWrite: true, editable: true, free: false};
     }
     const c = context;
-    get('response').hidden = !music;
-    get('tools').hidden = !!music;
-    get('powerRow').hidden = get('solids').hidden = !!music || copying;
+    const waiting = !c || tabs.musicSelected && !music;
+    get('effectTools').hidden = tools.hidden = adjustments.hidden = waiting;
+    get('tools').hidden = tabs.musicSelected;
+    power.hidden = copying || !!playback?.take;
+    get('solids').hidden = tabs.musicSelected || copying;
     get('editCopy').disabled = !c || busy;
-    get('saveCurrent').hidden = !live || !c?.editable;
-    get('music').textContent = c?.take && !c.visitors[0].one_way ? 'Edit music response' : 'Music response';
-    get('music').disabled = busy || !c?.ready;
+    get('saveCurrent').hidden = !live || tabs.musicSelected || !c?.editable;
     get('pulseOrigin').hidden = true;
     const syncBeat = c?.effect === 'Stream: Sync Beat';
     get('tuning').hidden = copying || !c?.tuning || syncBeat;
@@ -361,13 +376,16 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     }
     const locked = busy || !c?.ready;
     const dialogs = [review, get('paletteDialog'), get('libraryDialog')];
-    if (dialogs.some(d => d.open) && (!state.connected || !c || c.signature !== modal?.signature)) {
+    const observed = review.open ? playback : c;
+    if (dialogs.some(d => d.open) && (!state.connected || !observed || observed.signature !== modal?.signature)) {
       dialogs.forEach(d => d.close());
       message('The lights changed. Review the new output before continuing.', true);
     }
     undo.disabled = true;
-    tools.disabled = locked || !c.canWrite;
-    get('retrySave').hidden = !view?.target.unsaved_preferences || !!music || copying;
+    tools.disabled = adjustments.disabled = waiting || locked || !c.canWrite;
+    power.disabled = locked || !playback.canWrite;
+    get('browse').disabled = tools.disabled;
+    get('retrySave').hidden = !view?.target.unsaved_preferences || copying;
     get('retrySave').disabled = get('take').disabled = get('stop').disabled = locked;
     if (!c) {
       get('take').hidden = get('stop').hidden = true;
@@ -375,19 +393,28 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       return;
     }
     if (!locked && inverse) {
-      if (c.identity !== inverse.identity || !inverse.matches(c) ||
-          inverse.signature && inverse.signature !== c.signature) inverse = null;
+      const current = currentFor(inverse.action);
+      if (current.identity !== inverse.identity || !inverse.matches(current) ||
+          inverse.signature && inverse.signature !== current.signature) inverse = null;
       else {
-        inverse.signature = c.signature;
-        undo.disabled = !c.canWrite;
+        inverse.signature = current.signature;
+        undo.disabled = !current.canWrite;
         undo.title = 'Undo ' + inverse.label + ' on ' + view.name;
       }
     }
-    get('stop').hidden = !c.stop;
-    get('take').hidden = !(c.take || c.takeover);
-    get('take').textContent = c.take ? 'Take control' : view.space ? 'Take over Space' : 'Take over display';
+    get('stop').hidden = copying || !playback.stop;
+    const take = get('take');
+    take.hidden = copying || !(playback.take || playback.takeover);
+    if (playback.take && take.parentElement !== get('now')) {
+      get('now').append(take);
+      take.className = 'pill';
+    } else if (playback.takeover && take.parentElement === get('now')) {
+      power.before(take);
+      take.className = 'primary';
+    }
+    take.textContent = playback.take ? 'Take control' : view.space ? 'Take over Space' : 'Take over display';
     const hint = get('access');
-    hint.textContent = (music || copying) ? '' :
+    hint.textContent = (tabs.musicSelected || copying) ? '' :
       view.target.fixed && !view.target.complete ? 'This layout uses part of a device. Review unselected lights in Playback & inputs.' :
       c.takeover ? view.space ? 'Individual displays are playing. Edit them above or start one effect across this Space.' :
       'This display is part of another effect. Open its owner above to edit it together.' :
@@ -398,6 +425,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       !c.canWrite ? view.problem || 'Waiting for control of these lights.' : '';
     get('power').textContent = allOn(view) ? 'Turn off' : 'Turn on';
     slider('brightness', c.brightness, 1, 100, 1);
+    if (waiting) return;
     const caps = view.target.capabilities || {};
     const range = !view.space && caps.kelvin_range;
     get('whiteRow').hidden = !range;
@@ -418,18 +446,29 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     library.setEffect(c.effect || '');
     if (copy) get('copyName').textContent = library.label(copy.effect);
     const fixed = !c.editable && !c.free;
-    get('browse').disabled = fixed;
+    get('browse').disabled = tools.disabled || fixed;
+    get('browse').setAttribute('aria-label', music ? 'Search music effects' : 'Search effects');
+    get('browse').title = get('browse').getAttribute('aria-label');
+    const label = c.effect && !fixed && !c.free ? library.label(c.effect) : '';
+    get('choice').textContent = label || 'All effects';
+    const options = music ? music.effects : allEffects(data);
+    get('effectCount').textContent = options.length + (music ? ' music effects' : ' effects');
+    get('adjustTitle').textContent = label || 'Adjust';
+    if (!music && live && !fixed) get('effectHint').textContent = 'Choose an effect to play it immediately on ' + view.name + '.';
     get('palette').hidden = syncBeat || !!c.free || !c.effect || !music && !copying && (!!c.visitors.length || view.mixed);
     get('palette').disabled ||= fixed;
-    if (music) showMusicResponse(get, {...music, live: c.visitors.some(v => v.owner_target_id === id &&
-      !v.one_way && v.controller === 'sendspin')}, state, library.label(music.effect));
-    tiles(c, music ? music.effects : allEffects(data), fixed);
+    const playingMusic = musicOwnsTarget(playback);
+    if (music) showMusicResponse(get, {...music, live: playingMusic}, state);
+    effects.classList.toggle('future', !!music && !playingMusic);
+    tiles(c, options, fixed);
     get('rate').hidden = copying ? false : music ? !catalog.preview_effects.includes(c.effect) && !c.effect.startsWith('preset:') &&
       ![catalog.pulse_effect, '3D Singing Tree', 'Beat Scroll', 'Center Burst', '3D Bass Ripples',
         '3D Candy Spin', '3D Rotating Radar', 'Beat Strobe & Glow'].includes(c.effect) :
       !c.effect || !!c.free || view.mixed || c.run?.execution === 'device_native' ||
         !!c.visitors.length && c.metric == null;
     if (syncBeat) get('rate').hidden = true;
+    adjustments.hidden = get('adjust').hidden = get('rate').hidden && get('palette').hidden &&
+      get('tuning').hidden && get('pulseOrigin').hidden;
     get('speed').disabled = !c.editable;
     if (c.metric != null) slider('speed', c.metric, Math.min(0.1, c.metric), Math.max(10, c.metric), 0.1);
     else slider('speed', c.style.speed, 0, 100, 1);

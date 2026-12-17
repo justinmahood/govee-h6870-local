@@ -7,7 +7,7 @@ The responsive client at `/next` uses the [server API](API.md) and the installat
 - Select a display, device or saved Space. Inspect individual outputs, the current owner, an interrupted effect and saved geometry. Follow an owner and return using browser history.
 - Drive complete live selections with power, brightness, RGB, effects, speed and palettes. A capable display also offers white temperature or onboard scenes. Assemblies can recall a solid or retry an unsaved preference.
 - Edit an existing animation on its original playback session. Stop the selected session or a guarded direct run. Review an overlapping run before switching between a Space and individual playback. Reclaim an external feed from its owner.
-- Edit the selected Music Assistant destination’s effect, palette, available speed and pulse origin. Preferences persist when the bridge is disabled. Changing a playing destination also updates its response. Visibility, pairing and input policy remain in destination settings.
+- Switch between **Effects** for immediate playback and **Music effects** for the selected Music Assistant destination. The initial tab follows the exact owner. A later change in playback leaves the tab alone. Edit the destination’s effect, palette, available speed and pulse origin. Preferences persist when the bridge is disabled. Changing a playing destination also updates its response. Visibility, pairing and input policy remain in destination settings.
 
 ## Command boundaries
 

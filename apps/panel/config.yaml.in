@@ -1,5 +1,5 @@
 name: "Wavefront Next"
-version: "0.1.3"
+version: "0.1.4"
 slug: wavefront_next
 description: "Parallel Wavefront client for the existing engine on this Home Assistant host."
 arch:

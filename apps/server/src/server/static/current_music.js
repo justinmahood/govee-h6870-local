@@ -25,20 +25,121 @@ function musicRequest(response, animation, pulse) {
   return {method: 'PUT', path: 'sendspin/targets', body};
 }
 
-function showMusicResponse(get, response, state, label) {
+function showMusicResponse(get, response, state) {
   const {row} = response;
   const excluded = row.devices.filter(d => !['sendspin', 'sendspin_targets'].includes(d.sync_source));
-  get('musicTitle').textContent = 'Music response · ' + label;
-  get('musicStatus').textContent = response.live ? 'Changing the current song’s effect and future music on ' + row.name + '.' :
-    'For music sent to ' + row.name + ' in Music Assistant. ' +
-    (!response.enabled ? 'Sendspin is disabled. Changes are saved for later.' :
-      !row.enabled ? 'The destination is hidden. Changes are saved for later.' :
-      excluded.length ? 'Check Live Sync on ' + excluded.map(d => d.name).join(', ') + '.' :
-      'Changes are saved immediately.');
+  get('effectHint').textContent = response.live ? 'Changes apply to this song and future music.' :
+    !response.enabled ? 'Sendspin is disabled. Changes are saved for later.' :
+    !row.enabled ? 'This destination is hidden. Changes are saved for later.' :
+    excluded.length ? 'Check Live Sync on ' + excluded.map(d => d.name).join(', ') + '.' :
+    'Choose what runs next time music starts on ' + row.name + '.';
   const origin = get('origin');
   get('pulseOrigin').hidden = response.metric == null || row.display_ids.length < 2;
   if (!get('pulseOrigin').hidden) {
     origin.replaceChildren(...row.display_ids.map(id => new Option(state.describe(id)?.name || id, id)));
     origin.value = row.origin_id || row.display_ids[0];
   }
+}
+
+// A Space's music belongs to the Space, even if the display below it covers
+// the same devices. One-way audio feeds have no Music Assistant destination.
+function musicOwnsTarget(c) {
+  const [owner] = c.visitors;
+  return c.visitors.length === 1 && !owner.one_way && owner.controller === 'sendspin' &&
+    owner.owner_target_id === c.view.id && !c.view.actual &&
+    owner.device_ids?.length === c.view.members.length &&
+    c.view.members.every(m => owner.device_ids.includes(m.row?.local_id));
+}
+
+// Choose a default once on entry. Playback changes update the live header,
+// never the tab that the user is editing.
+function createEffectTabs(get, render) {
+  const tabs = [get('regular'), get('music')];
+  const panel = get('effectPanel');
+  let tab, request, response, error, scope;
+
+  function resetMusic() {
+    request?.abort();
+    request = response = error = scope = null;
+  }
+
+  function select(next) {
+    if (tab === next) return;
+    resetMusic();
+    tab = next;
+    get('adjust').setAttribute('aria-expanded', 'false');
+    render();
+  }
+  for (const [i, button] of tabs.entries()) {
+    button.onclick = () => select(i);
+    button.onkeydown = event => {
+      const next = {ArrowLeft: 1 - i, ArrowRight: 1 - i, Home: 0, End: 1}[event.key];
+      if (next == null || tabs[next].disabled) return;
+      event.preventDefault();
+      select(next);
+      tabs[next].focus({preventScroll: true});
+    };
+  }
+  get('retryMusic').onclick = () => {
+    resetMusic();
+    render();
+  };
+
+  async function load(c) {
+    const pending = new AbortController();
+    request = pending;
+    scope = c.scope;
+    const deadline = setTimeout(() => pending.abort(), 8000);
+    try {
+      const data = await readCurrent('sendspin/targets', pending.signal);
+      if (request === pending) response = musicResponse(data, c);
+    } catch (e) {
+      if (request === pending) error = pending.signal.aborted ? 'Music effects timed out.' : e.message;
+    } finally {
+      clearTimeout(deadline);
+      if (request === pending) {
+        request = null;
+        render();
+      }
+    }
+  }
+
+  function update(c, active, reset, busy) {
+    if (reset) {
+      tab = null;
+      resetMusic();
+    }
+    if (active && c?.ready && tab == null) tab = musicOwnsTarget(c) ? 1 : 0;
+    if (scope && scope !== c?.scope) resetMusic();
+    if (tab === 1 && c?.ready && !scope) load(c);
+    get('effectTabs').hidden = !active;
+    if (active) {
+      const index = tab ?? 0;
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', tabs[index].id);
+      tabs.forEach((button, i) => {
+        button.disabled = tab == null || busy;
+        button.tabIndex = i === index ? 0 : -1;
+        button.setAttribute('aria-selected', String(i === index));
+      });
+    } else {
+      panel.removeAttribute('role');
+      panel.removeAttribute('aria-labelledby');
+    }
+    get('musicLink').hidden = tab !== 1;
+    get('retryMusic').hidden = !error;
+    get('effectHint').textContent = error || (tab === 1 && !response ? 'Loading music effects…' : '');
+    return response;
+  }
+
+  return {
+    update,
+    get musicSelected() { return tab === 1; },
+    saved(previous, data, c) {
+      if (response === previous) response = musicResponse(data, c);
+    },
+    failed(previous) {
+      if (response === previous) resetMusic();
+    },
+  };
 }

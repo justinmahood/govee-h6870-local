@@ -99,6 +99,9 @@
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg>
         </button>
         <span id="evidence"></span>
+        <button id="mapSize" aria-expanded="false" aria-controls="map" aria-label="Expand map">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h7v7m0-7-7 7M3 14v7h7m-7 0 7-7"/></svg>
+        </button>
       </section>
       <section id="inspector" hidden aria-label="Current effect">
         <div id="copy" hidden>
@@ -117,60 +120,77 @@
         <button id="retrySave" hidden>Settings weren’t saved · Retry save</button>
         <p id="access"></p>
         <button class="primary" id="take" hidden></button>
-        <section id="response" hidden>
-          <button id="returnLive">‹ Back to Control</button>
-          <h3 id="musicTitle"></h3>
-          <p id="musicStatus"></p>
-          <a id="musicLink">Destination settings</a>
-        </section>
-        <fieldset id="controls" disabled>
-          <div class="level" id="powerRow">
-            <button id="power" class="pill" type="button"></button>
-            <label for="brightness">Brightness</label><output for="brightness" id="level"></output>
-            <input type="range" min="1" max="100" id="brightness">
-          </div>
-          <div id="effectTools">
-            <button id="browse" aria-haspopup="dialog">All effects</button>
-            <button id="palette" aria-haspopup="dialog"><span class="swatches"></span><span id="paletteName"></span></button>
-          </div>
-          <div id="effects" aria-label="Choose an effect"></div>
-          <p id="syncBeatNote" hidden>60 BPM · One cyan beat, then three white. Watch for all lights to turn on together.</p>
-          <div id="rate" class="level" hidden>
-            <label for="speed">Speed</label><output for="speed" id="units"></output>
-            <input type="range" id="speed">
-          </div>
-          <label id="pulseOrigin" hidden>Pulse from<select id="origin"></select></label>
-          <section id="tuning" hidden aria-labelledby="tuneTitle">
-            <h3 class="eyebrow" id="tuneTitle"></h3>
-            <div id="audioTuning" hidden>
-              <div class="level">
-                <label for="music_sensitivity">Sensitivity</label><output for="music_sensitivity" id="gainValue"></output>
-                <input type="range" min="10" max="300" id="music_sensitivity">
-              </div>
-              <div class="level">
-                <label for="music_smoothing">Smoothing</label><output for="music_smoothing" id="smoothValue"></output>
-                <input type="range" min="0" max="95" id="music_smoothing">
-              </div>
-            </div>
-            <div class="level">
-              <label for="front_yaw_deg">Facing angle</label><output for="front_yaw_deg" id="yawValue"></output>
-              <input type="range" min="-180" max="180" id="front_yaw_deg">
-            </div>
-            <p>Rotates directional effects. The saved map stays in place.</p>
-          </section>
-          <section class="solids" id="solids">
-            <div class="eyebrow">Solid color</div>
-            <div id="colors">
-              <label class="color-wheel" title="Choose a color"><input id="color" type="color" aria-label="Choose a solid color"></label>
-            </div>
-            <div class="level" id="whiteRow" hidden>
-              <label for="kelvin">White</label><output for="kelvin" id="temperature"></output>
-              <input type="range" id="kelvin">
-            </div>
-            <button id="recall" hidden>Recall saved color and brightness</button>
-            <select id="scene" aria-label="Onboard scene" hidden></select>
-          </section>
+        <fieldset class="level" id="powerRow" disabled>
+          <button id="power" class="pill" type="button"></button>
+          <label for="brightness">Brightness</label><output for="brightness" id="level"></output>
+          <input type="range" min="1" max="100" id="brightness">
         </fieldset>
+        <div id="effectTabs" role="tablist" aria-label="Effect type" hidden>
+          <button id="regular" role="tab" aria-selected="true" aria-controls="effectPanel">Effects</button>
+          <button id="music" role="tab" aria-selected="false" tabindex="-1" aria-controls="effectPanel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6m4.5-10v14M12 3v18m4.5-14v10M21 9v6"/></svg>
+            Music effects
+          </button>
+        </div>
+        <div id="effectPanel">
+          <div id="effectIntro">
+            <p id="effectHint" role="status"></p>
+            <button id="retryMusic" hidden>Retry</button>
+            <div id="effectTools">
+              <h3 id="choice"></h3>
+              <h3 id="effectCount"></h3>
+              <button id="adjust" aria-controls="adjustments" aria-expanded="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+                Adjust
+              </button>
+              <button id="browse" aria-haspopup="dialog">All effects</button>
+            </div>
+          </div>
+          <fieldset id="adjustments" disabled>
+            <h3 id="adjustTitle"></h3>
+            <button id="palette" aria-haspopup="dialog"><span class="swatches"></span><span id="paletteName"></span></button>
+            <div id="rate" class="level" hidden>
+              <label for="speed">Speed</label><output for="speed" id="units"></output>
+              <input type="range" id="speed">
+            </div>
+            <label id="pulseOrigin" hidden>Pulse from<select id="origin"></select></label>
+            <section id="tuning" hidden aria-labelledby="tuneTitle">
+              <h3 class="eyebrow" id="tuneTitle"></h3>
+              <div id="audioTuning" hidden>
+                <div class="level">
+                  <label for="music_sensitivity">Sensitivity</label><output for="music_sensitivity" id="gainValue"></output>
+                  <input type="range" min="10" max="300" id="music_sensitivity">
+                </div>
+                <div class="level">
+                  <label for="music_smoothing">Smoothing</label><output for="music_smoothing" id="smoothValue"></output>
+                  <input type="range" min="0" max="95" id="music_smoothing">
+                </div>
+              </div>
+              <div class="level">
+                <label for="front_yaw_deg">Facing angle</label><output for="front_yaw_deg" id="yawValue"></output>
+                <input type="range" min="-180" max="180" id="front_yaw_deg">
+              </div>
+              <p>Rotates directional effects. The saved map stays in place.</p>
+            </section>
+          </fieldset>
+          <fieldset id="controls" disabled>
+            <div id="effects" aria-label="Choose an effect"></div>
+            <p id="syncBeatNote" hidden>60 BPM · One cyan beat, then three white. Watch for all lights to turn on together.</p>
+            <section class="solids" id="solids">
+              <div class="eyebrow">Solid color</div>
+              <div id="colors">
+                <label class="color-wheel" title="Choose a color"><input id="color" type="color" aria-label="Choose a solid color"></label>
+              </div>
+              <div class="level" id="whiteRow" hidden>
+                <label for="kelvin">White</label><output for="kelvin" id="temperature"></output>
+                <input type="range" id="kelvin">
+              </div>
+              <button id="recall" hidden>Recall saved color and brightness</button>
+              <select id="scene" aria-label="Onboard scene" hidden></select>
+            </section>
+          </fieldset>
+          <a id="musicLink" hidden>Destination settings</a>
+        </div>
         <div id="privateActions" hidden>
           <button class="primary" id="useLook" disabled></button>
           <p id="applyHint"></p>
@@ -183,7 +203,6 @@
         <nav id="tools" aria-label="More tools">
           <button id="editCopy">Edit a copy</button>
           <button id="saveCurrent">Save look</button>
-          <button id="music">Music response</button>
           <a id="mapLink"></a>
           <a id="designerLink">Designer</a>
           <a id="scenesLink">Onboard scenes</a>
