@@ -26,12 +26,13 @@ function currentOutput(row) {
 }
 
 function createCurrentState() {
-  const rows = new Map(), spaces = new Map();
+  const rows = new Map(), spaces = new Map(), saved = new Map();
   let primary = [], revision, runs = [], external = [], sessions = [], recent = [];
   let connected = false, syncing = false, ready = false;
 
   function setTargets(targets) {
     primary = targets.primary;
+    if (revision !== targets.revision) saved.clear();
     revision = targets.revision;
     spaces.clear();
     for (const space of targets.spaces) spaces.set(space.id, space);
@@ -70,7 +71,7 @@ function createCurrentState() {
 
   function describe(id) {
     const space = spaces.get(id);
-    const target = space || rows.get(id);
+    const target = space || rows.get(id) || saved.get(id);
     if (!target) return null;
     const ids = target.member_ids || [target.local_id];
     const members = ids.map(key => ({id: 'device:' + key, ...currentOutput(rows.get('device:' + key))}));
@@ -110,14 +111,33 @@ function createCurrentState() {
 
   return {
     receive, describe,
+    setCatalog(catalog) {
+      saved.clear();
+      if (catalog.revision !== revision) return;
+      // Fixed pixel layouts have no live registration. Observe the devices
+      // underneath them and always address the catalog revision on writes.
+      for (const d of catalog.displays || []) {
+        if (d.source === 'saved' && !rows.has(d.id)) {
+          saved.set(d.id, {...d, fixed: true, member_ids: d.device_ids});
+        }
+      }
+    },
     get connected() { return connected; },
     get syncing() { return syncing; },
     get ready() { return ready && connected && !syncing; },
     get registry() { return {runs, external, sessions, recent}; },
     invalidate() { syncing = true; },
     get revision() { return revision; },
-    get primary() { return primary.filter(id => rows.has(id)); },
-    get secondary() { return [...rows.keys()].filter(id => !primary.includes(id)); },
+    get primary() {
+      const ids = primary.filter(id => rows.has(id));
+      for (const d of saved.values()) if (d.primary) ids.push(d.id);
+      return ids;
+    },
+    get secondary() {
+      const ids = [...rows.keys()].filter(id => !primary.includes(id));
+      for (const d of saved.values()) if (!d.primary) ids.push(d.id);
+      return ids;
+    },
     get spaces() { return [...spaces.keys()]; },
     get defaultId() { return this.primary[0] || this.spaces[0] || this.secondary[0]; },
     disconnect() { connected = false; },

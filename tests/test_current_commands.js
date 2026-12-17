@@ -152,6 +152,25 @@ test('report incomplete writes, delayed deliveries and partial success on HTTP 2
   assert.match(ui.commandFailure({status: 409}, {error: 'Device manually turned off'}), /Turn on/);
 });
 
+test('saved displays are selected by ID, use revisioned commands and reject incomplete coverage', () => {
+  const id = 'display:fixed';
+  const state = ui.createCurrentState();
+  state.receive(snapshot());
+  state.reconcile(null, {sessions: []});
+  const data = {...catalog, displays: [{id, name: 'Area', device_ids: strands, primary: true,
+    complete: true, source: 'saved'}]};
+  state.setCatalog(data);
+  assert.ok(state.primary.includes(id));
+  const c = ui.currentControl(state, id, data);
+  assert.equal(c.view.members.length, 2);
+  assert.deepEqual(plain(ui.controlRequest(c, {light: {brightness: 7}})), {method: 'POST',
+    path: 'displays/display%3Afixed/command', body: {brightness: 7, revision: 'd1'}});
+  data.displays[0].complete = false;
+  assert.throws(() => ui.controlRequest(ui.currentControl(state, id, data), {light: {on: false}}));
+  state.setCatalog(catalog);
+  assert.equal(state.describe(id), null);
+});
+
 test('destination edits preserve visibility, scope and style, with origin only for pulse', () => {
   const row = {id: space, devices: group.member_ids.map(id => ({id})), enabled: false, style, effect: 'Bass Pulse',
     origin_id: tree, speed_mps: 2};

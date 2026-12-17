@@ -115,6 +115,7 @@ function controlRequest(context, action) {
       {method: 'POST', path: base + '/playback', body: {revision, ...settings}};
   }
   if (action.light && context.canWrite) {
+    if (view.target.fixed) return {method: 'POST', path: base + '/command', body: {revision, ...action.light}};
     return space ? {method: 'POST', path: 'spaces/' + encodeURIComponent(id.slice(6)) + '/command',
       body: {revision, ...action.light}} : live(action.light);
   }
@@ -167,6 +168,7 @@ async function inspectControl(id) {
   const state = createCurrentState();
   state.receive({...info, type: 'snapshot'});
   state.reconcile(null, playback);
+  state.setCatalog(catalog);
   return currentControl(state, id, catalog);
 }
 

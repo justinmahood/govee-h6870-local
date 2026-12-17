@@ -23,6 +23,10 @@ Effect choices apply immediately. A slider sends one change on release. **Undo**
 
 **Virtual output** uses sampled RGB frames from up to four virtual devices. **Saved layout** shows geometry only, including for physical devices and when reduced motion is enabled. The map uses the latest saved coordinates. A running program can still have earlier placements or membership.
 
+**Edit a copy** opens Library. Pick a palette and speed, rotate the private preview and save a look. Only **Use on** changes the named target. The separate Designer tool has an explicit live output switch for testing layered presets. Changing its destination turns that switch off.
+
+**Maps & devices** contains discovery, registration, camera mapping, display building, Space placement, diagnostics, music destinations and input settings. Inspecting another device here leaves the Control selection intact. A [separate Home Assistant panel](../panel/README.md) can host the same client while the original app continues running.
+
 Run `node --test tests/test_current*.js tests/test_device_ui.js` for ownership, writes, reconnect, geometry and ingress checks. Install Chrome or set `CHROME_BIN` to include the browser journeys. See [the migration checklist](../../docs/UI_MIGRATION.md) for coverage and remaining work.
 
 ## Register a custom driver

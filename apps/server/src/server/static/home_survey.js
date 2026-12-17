@@ -41,6 +41,8 @@ function createSpaceSurvey({ api, capture, saved, close, configure }) {
       fix.onclick = () => {
         close();
         if (missing.source === 'device' && context.editable.has(missing.device_ids[0])) configure(missing, space.key);
+        else if (document.body.dataset.workspace) location.href = workspacePath(
+          missing.source === 'saved' ? 'displays' : 'mapper', new URLSearchParams(location.search).get('target'), missing.id);
         else location.href = missing.source === 'saved' ? './advanced#displays' :
           './advanced?target=' + encodeURIComponent(missing.source === 'assembly' ? missing.id : missing.device_ids[0]) + '#mapper';
       };

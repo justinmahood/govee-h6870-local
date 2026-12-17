@@ -478,7 +478,13 @@ function createSpaces({ relUrl }) {
       let requested = raw == null || missingDisplay ? initial : raw;
       if (read && id == null && !display) {
         const destination = new URLSearchParams(location.search).get('destination');
-        if (location.hash === '#new-space') requested = '';
+        const tool = document.body.dataset.tool;
+        const focus = new URLSearchParams(location.search).get('focus') || new URLSearchParams(location.search).get('target');
+        if (tool === 'new-space') requested = '';
+        else if (tool && focus) {
+          const key = focus.startsWith('space:') ? focus.slice(6) : focus;
+          requested = [...library.options].some(option => option.value === key) ? key : '';
+        } else if (location.hash === '#new-space') requested = '';
         else if (location.hash === '#destinations' && destination) {
           const key = destination.startsWith('space:') ? destination.slice(6) : destination;
           if ([...library.options].some(option => option.value === key)) requested = key;

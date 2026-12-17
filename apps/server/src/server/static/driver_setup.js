@@ -68,7 +68,9 @@ function createDriverSetup({ post, registered }) {
     if (driver.selectable) {
       const link = document.createElement('a');
       link.textContent = 'Choose lights in Setup';
-      link.href = './home?add=' + encodeURIComponent(driver.name) + '#setup';
+      link.href = document.body.dataset.tool ?
+        workspacePath('maps', new URLSearchParams(location.search).get('target')) + '&add=' + encodeURIComponent(driver.name) :
+        './home?add=' + encodeURIComponent(driver.name) + '#setup';
       inputs.append(link);
       return;
     }

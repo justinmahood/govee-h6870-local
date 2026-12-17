@@ -1,10 +1,24 @@
 'use strict';
 
-function createCurrentEditor(state, get, element, refresh) {
+function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
   const tools = get('controls'), undo = get('undo'), review = get('review');
   const effects = get('effects'), notice = get('notice');
   let context, selected, catalog, loading, busy = false, inverse, tileKey, gesture, modal;
   let timeout, scenes, music, started;
+
+  const studio = createWorkspaceLibrary(get, () => render(selected), (live, settings) => {
+    navigate('control');
+    commit(live, {animation: settings});
+  });
+  get('editCopy').onclick = () => {
+    if (!context) return;
+    studio.remember(selected, studio.copy(context));
+    navigate('library');
+  };
+  get('saveCurrent').onclick = () => {
+    get('editCopy').click();
+    get('lookName').focus();
+  };
 
   get('music').onclick = async () => {
     const observed = context;
@@ -12,7 +26,7 @@ function createCurrentEditor(state, get, element, refresh) {
     get('music').disabled = true;
     try {
       const data = await readCurrent('sendspin/targets', AbortSignal.timeout(8000));
-      if (context?.scope !== observed.scope || !context.ready) return;
+      if (context?.scope !== observed.scope || !context.ready || document.body.dataset.workspace !== 'control') return;
       music = musicResponse(data, context);
       inverse = null;
       render(selected);
@@ -51,8 +65,9 @@ function createCurrentEditor(state, get, element, refresh) {
       if (loading !== request) return;
       if (!data.preview_effects || data.revision !== state.revision) throw new Error();
       catalog = data;
+      state.setCatalog(catalog);
       loading = null;
-      render(selected);
+      redraw();
     } catch {
       if (loading !== request) return;
       get('access').textContent = 'Waiting for the effect catalog…';
@@ -67,6 +82,10 @@ function createCurrentEditor(state, get, element, refresh) {
     if (observed.signature !== context?.signature) {
       message('The lights changed. Review the current output.', true);
       render(selected);
+      return;
+    }
+    if (observed.privateCopy) {
+      if (action.animation) studio.choose(action.animation);
       return;
     }
     busy = true;
@@ -266,23 +285,33 @@ function createCurrentEditor(state, get, element, refresh) {
   }
 
   function links(view) {
-    const target = view.space ? '' : '?target=' + encodeURIComponent(view.target.kind === 'device' ?
-      view.target.local_id : view.id);
-    const base = './advanced' + target;
-    get('designerLink').href = base + '#designer';
-    get('designerLink').hidden = view.space;
-    get('mapLink').textContent = view.space ? 'Arrange Spaces' : 'Map display';
-    get('mapLink').href = base + (view.space ? '#spaces' : '#mapper');
-    get('musicLink').href = './advanced?destination=' + encodeURIComponent(view.id) + '#destinations';
+    const link = page => workspacePath(page, view.id, view.id);
+    const copying = document.body.dataset.workspace === 'library';
+    get('designerLink').href = link('designer');
+    get('designerLink').hidden = view.space || view.target.fixed;
+    const layout = view.target.fixed || view.target.geometry_source === 'outputs';
+    get('mapLink').textContent = view.space ? 'Arrange Space' : layout ? 'Edit layout' : 'Map display';
+    get('mapLink').href = view.space ? link('spaces') : layout ? link('displays') : link('mapper');
+    get('musicLink').href = link('destinations');
+    get('playbackLink').href = link('playback');
+    get('renderLink').href = link('stream');
+    get('speechLink').href = link('speech');
+    get('inputsLink').href = link('inputs');
+    get('scenesLink').href = link('scenes');
+    get('scenesLink').hidden = !view.target.capabilities?.onboard_scenes || copying;
+    get('speechLink').hidden = get('inputsLink').hidden = get('renderLink').hidden = view.space || view.target.fixed || copying;
+    get('music').hidden = get('mapLink').hidden = get('editCopy').hidden = get('playbackLink').hidden = copying;
   }
 
   function render(id, reload = false) {
     const view = state.describe(id);
-    if (selected !== id || !state.connected) {
+    const copying = document.body.dataset.workspace === 'library';
+    const live = document.body.dataset.workspace === 'control';
+    if (selected !== id || !state.connected || !live) {
       music = null;
       inverse = null;
       started = null;
-      message('');
+      if (selected !== id || !state.connected) message('');
     }
     selected = id;
     if (reload || !state.connected || catalog && catalog.revision !== state.revision) {
@@ -291,13 +320,18 @@ function createCurrentEditor(state, get, element, refresh) {
       tileKey = null;
     }
     if (view) links(view);
-    if (view && state.connected && !catalog && !loading) load();
+    if (state.connected && !catalog && !loading) load();
     context = currentControl(state, id, catalog);
     if (started && state.ready) {
       const result = state.registry.recent.find(s => s.session_id === started);
       if (result?.state === 'failed') message(result.error || 'Playback failed. Check the outputs.', true);
       if (result) started = null;
     }
+    const copy = studio.open(copying ? context : null);
+    if (copy) context = copy;
+    for (const name of ['now', 'owners', 'interruptions', 'settings']) get(name).hidden = copying ||
+      name === 'settings' && !get(name).childElementCount;
+    get('privateActions').hidden = get('copy').hidden = get('collection').hidden = !copy;
     if (music && context?.scope !== music.scope) music = null;
     if (music) {
       context = {...context, music, effect: music.effect, style: music.style, metric: music.metric,
@@ -306,7 +340,10 @@ function createCurrentEditor(state, get, element, refresh) {
     }
     const c = context;
     get('response').hidden = !music;
-    get('tools').hidden = get('powerRow').hidden = get('solids').hidden = !!music;
+    get('tools').hidden = !!music;
+    get('powerRow').hidden = get('solids').hidden = !!music || copying;
+    get('editCopy').disabled = !c || busy;
+    get('saveCurrent').hidden = !live || !c?.editable;
     get('music').textContent = c?.take && !c.visitors[0].one_way ? 'Edit music response' : 'Music response';
     get('music').disabled = busy || !c?.ready;
     get('pulseOrigin').hidden = true;
@@ -318,7 +355,7 @@ function createCurrentEditor(state, get, element, refresh) {
     }
     undo.disabled = true;
     tools.disabled = locked || !c.canWrite;
-    get('retrySave').hidden = !view?.target.unsaved_preferences || !!music;
+    get('retrySave').hidden = !view?.target.unsaved_preferences || !!music || copying;
     get('retrySave').disabled = get('take').disabled = get('stop').disabled = locked;
     if (!c) {
       get('take').hidden = get('stop').hidden = true;
@@ -338,7 +375,9 @@ function createCurrentEditor(state, get, element, refresh) {
     get('take').hidden = !(c.take || c.takeover);
     get('take').textContent = c.take ? 'Take control' : view.space ? 'Take over Space' : 'Take over display';
     const hint = get('access');
-    hint.textContent = music ? '' : c.takeover ? view.space ? 'Individual displays are playing. Edit them above or start one effect across this Space.' :
+    hint.textContent = (music || copying) ? '' :
+      view.target.fixed && !view.target.complete ? 'This layout uses part of a device. Review unselected lights in Playback & inputs.' :
+      c.takeover ? view.space ? 'Individual displays are playing. Edit them above or start one effect across this Space.' :
       'This display is part of another effect. Open its owner above to edit it together.' :
       c.take ? 'An external source is driving these lights.' :
       c.visitors.length ? 'Open the controlling display or Space to change this output.' :
@@ -361,18 +400,19 @@ function createCurrentEditor(state, get, element, refresh) {
 
     // Direct device streams use the live command vocabulary. Wave needs a
     // coordinated playback session and can't replace a device stream in place.
-    const data = music ? {...catalog, music_effects: music.effects} : c.run && !c.session ? {...catalog,
+    const data = music ? {...catalog, music_effects: music.effects} : !copying && c.run && !c.session ? {...catalog,
       preview_effects: catalog.preview_effects.filter(k => view.target.stream_effects?.includes(k))} : catalog;
     library.configure(data, music ? 'music' : 'effects', {...c.style});
     library.setEffect(c.effect || '');
+    if (copy) get('copyName').textContent = library.label(copy.effect);
     const fixed = !c.editable && !c.free;
     get('browse').disabled = fixed;
-    get('palette').hidden = !!c.free || !c.effect || !music && (!!c.visitors.length || view.mixed);
+    get('palette').hidden = !!c.free || !c.effect || !music && !copying && (!!c.visitors.length || view.mixed);
     get('palette').disabled ||= fixed;
     if (music) showMusicResponse(get, {...music, live: c.visitors.some(v => v.owner_target_id === id &&
       !v.one_way && v.controller === 'sendspin')}, state, library.label(music.effect));
     tiles(c, music ? music.effects : allEffects(data), fixed);
-    get('rate').hidden = music ? !catalog.preview_effects.includes(c.effect) && !c.effect.startsWith('preset:') &&
+    get('rate').hidden = copying ? false : music ? !catalog.preview_effects.includes(c.effect) && !c.effect.startsWith('preset:') &&
       ![catalog.pulse_effect, '3D Singing Tree', 'Beat Scroll', 'Center Burst', '3D Bass Ripples',
         '3D Candy Spin', '3D Rotating Radar', 'Beat Strobe & Glow'].includes(c.effect) :
       !c.effect || !!c.free || view.mixed || c.run?.execution === 'device_native' ||

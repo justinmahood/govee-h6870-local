@@ -1,6 +1,6 @@
 # Parallel client migration
 
-The responsive client at `/next` uses the [server API](API.md) and the installation-relative WebSocket. Keep `/`, `/home`, `/advanced` and their deep links in service until a single client covers the tasks below. The [review walkthrough](../apps/server/README.md#review-the-new-control-page) uses a virtual engine. On a physical installation, Control changes the selected lights.
+The responsive client at `/next` uses the [server API](API.md) and the installation-relative WebSocket. Keep `/`, `/home`, `/advanced` and their deep links in service until a single client covers the tasks below. Follow the [review walkthrough](../apps/server/README.md#review-the-new-control-page) or install the [UI-only panel](../apps/panel/README.md) alongside an existing Home Assistant app. Control changes the selected lights.
 
 ## Available in Control
 
@@ -15,13 +15,19 @@ Opening Control, choosing a target or browsing effects sends no light commands. 
 
 A takeover stops the reviewed program for the whole group. Other members return to their previous states. Starting a replacement is a second request. If the selection changes or the start fails, show what stopped. A Space has no single-member detach operation. Some operations, including a solid or power change on a Space, have a layout revision but no playback precondition. A fresh read reduces the race with another client but cannot make those requests atomic.
 
+## Library and setup
+
+- **Edit a copy** takes the current effect into Library. Changes there request preview frames from the engine. The draft is scoped to a target in this tab. Save a look on this browser or use it on the named selection. Designer saves layered presets on the engine and labels its live hardware switch with the destination.
+- **Maps & devices** lists displays, Spaces and their underlying devices. Add lights, configure drivers, build a display, edit positions, scan and export a map, place displays in a Space or inspect diagnostics. Camera work and calibration patterns can affect hardware.
+- **Playback & inputs** exposes temporary selections, partial outputs, active and recent sessions and input binding. Music Assistant destinations, pairing, direct inputs, stream settings, onboard scenes and speech have their own tools.
+- A tool can inspect a different device using `focus`. Returning to Control uses the original `target`. Reusing the existing tool implementations keeps their hardware capabilities available while the layout evolves.
+
 ## Before changing routes
 
-- [ ] **Playback and inputs.** Cover temporary sets, partial outputs with explicit consent, detached and recent sessions, input binding, direct audio, live policy, bridge status and pairing. Verify waiting, restoration, delivery failures, mixed devices and simultaneous clients.
-- [ ] **Library.** Edit a private copy, preview, compare, save, favorite and use it on a chosen target. Migrate saved looks without losing custom palettes or presets. Port layered Designer and separate any hardware tests from private preview.
-- [ ] **Maps and devices.** Replace links to existing tools with discovery, inventory, health, stream settings, display assembly, fixed layouts, calibration, camera mapping, replay, export and Space placement. Retain stable identities, wiring order and the distinction between saved geometry and running playback.
-- [ ] **Specialized controls.** Verify native scene browsing, speech, per-device diagnostics, recovery and remaining driver-specific options against the existing clients.
-- [ ] **Cutover.** Exercise the complete journeys on phone and desktop, both standalone and behind Home Assistant ingress, using a packaged build. Verify old bookmarks, browser history, reconnect, saved data and rollback before changing the entry points. Remove superseded assets only after these checks pass.
+- [ ] Verify external audio arrival and restoration, competing clients, delivery failures, partial outputs and playback after changing a running layout on supported hardware.
+- [ ] Verify discovery, camera permissions, calibration, recovery, speech and native scenes across drivers on phone and desktop.
+- [ ] Check saved looks across installations. A separate ingress panel has a separate browser storage path. Engine presets remain shared.
+- [ ] Recheck bookmarks, browser history, reconnect and rollback in packaged standalone and Home Assistant installations. Keep the original routes until the replacement has passed these checks.
 
 ## Future milestone · Isometric space preview
 

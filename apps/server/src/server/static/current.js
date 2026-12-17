@@ -16,7 +16,23 @@
     return el;
   };
 
-  const edit = createCurrentEditor(state, get, element, () => stop?.refresh());
+  const refreshState = () => stop?.refresh();
+  const edit = createCurrentEditor(state, get, element, refreshState, navigate, render);
+  const maps = createWorkspaceMaps(get, element, id => navigate('control', id), refreshState);
+  const page = () => {
+    const value = new URL(location.href).searchParams.get('tab');
+    return ['maps', 'library'].includes(value) ? value : 'control';
+  };
+  let mapSelection;
+
+  function navigate(to, id = selected) {
+    if (to === page() && id === selected) return;
+    history.pushState(null, '', workspacePath(to, id));
+    previous = null;
+    selected = id;
+    render();
+    window.scrollTo(0, 0);
+  }
 
   function select(id, from = null) {
     picker.close();
@@ -145,6 +161,18 @@
       history.replaceState(null, '', url);
     }
     const v = state.describe(selected);
+    const tab = page();
+    const browsing = tab === 'maps';
+    const copying = tab === 'library';
+    document.body.dataset.workspace = tab;
+    document.title = ({control: 'Control', maps: 'Maps & devices', library: 'Library'})[tab] + ' · Wavefront';
+    workspaceNav(document.querySelector('header'), tab, selected, navigate);
+    get('workspace').hidden = browsing;
+    get('maps').hidden = !browsing;
+    get('undo').hidden = tab !== 'control';
+    const key = browsing && online ? JSON.stringify([selected, state.revision]) : null;
+    if (key && (refresh || key !== mapSelection)) maps(selected);
+    mapSelection = key;
     get('connection').textContent = online ? 'Connected' : 'Reconnecting…';
     document.body.classList.toggle('offline', !online);
     const back = state.describe(previous);
@@ -157,9 +185,11 @@
     list(get('sidebar'));
     if (picker.open) list(get('choices'));
     get('empty').hidden = !!v && online;
-    get('stage').hidden = !v || !online;
-    get('inspector').hidden = get('outputs').hidden = !v;
-    showStage(online && v, state.revision, refresh);
+    get('stage').hidden = !v || !online || tab !== 'control';
+    get('studio').hidden = !v || !online || !copying;
+    get('outputs').hidden = !v || copying;
+    get('inspector').hidden = !v;
+    showStage(online && tab === 'control' && v, state.revision, refresh);
     edit(selected, refresh);
     if (!online) {
       get('empty').textContent = v ? 'Connection lost. Showing the last known output.' : 'Waiting for the engine…';
@@ -168,12 +198,12 @@
         'No lights configured yet.';
       if (!state.defaultId) {
         const setup = element('a', 'Set up lights');
-        setup.href = './home#setup';
+        setup.href = workspacePath('maps', null);
         get('empty').append(' ', setup);
       }
     }
     if (!v) { get('scope').textContent = ''; return; }
-    const count = v.members.reduce((n, m) => n + (m.row?.capabilities?.pixel_count || 0), 0);
+    const count = v.target.count ?? v.members.reduce((n, m) => n + (m.row?.capabilities?.pixel_count || 0), 0);
     get('scope').textContent = joined(numberOf(v.members.length, 'output'), count && numberOf(count, 'light'));
     const owner = v.owner && v.owner !== selected && state.describe(v.owner);
     const source = owner ? (v.driver || 'Playing') + ' in ' + owner.name :

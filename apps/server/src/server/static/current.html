@@ -7,6 +7,10 @@
   <title>Control · Wavefront</title>
   <link rel="icon" href="./static/icon.png">
   <link rel="stylesheet" href="./static/current.css">
+  <link rel="stylesheet" href="./static/workspace_nav.css">
+  <link rel="stylesheet" href="./static/workspace.css">
+  <link rel="stylesheet" href="./static/layout_dialogs.css">
+  <script defer src="./static/workspace_nav.js"></script>
   <script defer src="./static/control.js"></script>
   <script defer src="./static/home_stage.js"></script>
   <script defer src="./static/current_state.js"></script>
@@ -16,15 +20,59 @@
   <script defer src="./static/current_commands.js"></script>
   <script defer src="./static/current_music.js"></script>
   <script defer src="./static/current_editor.js"></script>
+  <script defer src="./static/position_editor.js"></script>
+  <script defer src="./static/mapper_live.js"></script>
+  <script defer src="./static/home_scan.js"></script>
+  <script defer src="./static/home_survey.js"></script>
+  <script defer src="./static/home_layout.js"></script>
+  <script defer src="./static/home_display.js"></script>
+  <script defer src="./static/home_lights.js"></script>
+  <script defer src="./static/home_looks.js"></script>
+  <script defer src="./static/workspace_maps.js"></script>
+  <script defer src="./static/workspace_library.js"></script>
   <script defer src="./static/current.js"></script>
 </head>
-<body>
+<body data-workspace="control">
   <header>
     <strong><img src="./static/icon.png" alt="">Wavefront</strong>
-    <span>Control</span>
     <div><span id="connection" role="status">Connecting…</span><button id="undo" disabled>↶ Undo</button></div>
   </header>
   <button id="notice" role="status" hidden></button>
+  <section id="maps" hidden aria-label="Maps and devices">
+    <div class="maps-heading">
+      <div><h1>Maps &amp; devices</h1><p id="inventoryStatus" role="status">Reading inventory…</p></div>
+      <a id="addLights" class="primary">＋ Add lights</a>
+    </div>
+    <div class="inventory">
+      <div>
+        <section>
+          <div class="maps-heading"><h2>Displays</h2><button id="combineLights">＋ New display</button></div>
+          <p>Map a set of lights or combine strands into a single display.</p>
+          <div id="displayList"></div>
+          <a id="pixelBuilder" class="tool-link">Choose individual pixels ›</a>
+        </section>
+        <section>
+          <div class="maps-heading"><h2>Spaces</h2><a id="newSpace">＋ New Space</a></div>
+          <p>Place displays together for a shared effect.</p>
+          <div id="spaceList"></div>
+        </section>
+      </div>
+      <div>
+        <section>
+          <h2>Devices</h2>
+          <p>Physical outputs, camera scans and light positions.</p>
+          <div id="deviceList"></div>
+          <a id="manageDevices" class="tool-link">Drivers, order &amp; diagnostics ›</a>
+        </section>
+        <section>
+          <h2>Inputs</h2>
+          <a id="destinations" class="tool-link">Music Assistant destinations &amp; pairing ›</a>
+          <a id="inputSettings" class="tool-link">Live Sync, WLED &amp; audio latency ›</a>
+          <a id="sessions" class="tool-link">Playback sessions &amp; audio bindings ›</a>
+        </section>
+      </div>
+    </div>
+  </section>
   <div id="workspace">
     <aside aria-label="Select lights" id="sidebar"></aside>
     <main>
@@ -35,6 +83,16 @@
         <span id="scope"></span>
       </section>
       <p id="empty" role="status">Waiting for the engine…</p>
+      <a id="setupStart" hidden>Set up lights</a>
+      <section id="studio" hidden>
+        <div class="private-label">Private preview</div>
+        <canvas id="preview" tabindex="0" aria-label="Private effect preview. Drag to rotate."></canvas>
+        <button id="previewMotion" aria-label="Pause preview" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
+        </button>
+        <button id="previewReset">Reset view</button>
+        <p id="previewState" role="status"></p>
+      </section>
       <section id="stage" hidden aria-label="Light map">
         <canvas id="map" tabindex="0" aria-label="3D layout. Drag or use the arrow keys to rotate."></canvas>
         <button id="reset" aria-label="Reset camera" title="Reset camera">
@@ -43,7 +101,12 @@
         <span id="evidence"></span>
       </section>
       <section id="inspector" hidden aria-label="Current effect">
-        <div class="playing">
+        <div id="copy" hidden>
+          <span class="eyebrow">Library · Private copy</span>
+          <h2 id="copyName"></h2>
+          <p id="liveSummary"></p>
+        </div>
+        <div class="playing" id="now">
           <canvas id="cover" aria-hidden="true"></canvas>
           <div aria-live="polite"><h2 id="effect"></h2><span id="source"></span></div>
           <button id="stop" class="pill" hidden>Stop</button>
@@ -89,12 +152,31 @@
             <select id="scene" aria-label="Onboard scene" hidden></select>
           </section>
         </fieldset>
+        <div id="privateActions" hidden>
+          <button class="primary" id="useLook" disabled></button>
+          <p id="applyHint"></p>
+          <form id="saveLook">
+            <label for="lookName">Save on this browser</label>
+            <div><input id="lookName" placeholder="Name this look" maxlength="90" required><button>Save</button></div>
+            <p id="saveHint" role="status"></p>
+          </form>
+        </div>
         <nav id="tools" aria-label="More tools">
+          <button id="editCopy">Edit a copy</button>
+          <button id="saveCurrent">Save look</button>
           <button id="music">Music response</button>
           <a id="mapLink"></a>
           <a id="designerLink">Designer</a>
-          <a href="./home#setup">Devices</a>
+          <a id="scenesLink">Onboard scenes</a>
+          <a id="renderLink">Stream settings</a>
+          <a id="inputsLink">Live inputs</a>
+          <a id="playbackLink">Playback &amp; inputs</a>
+          <a id="speechLink">Speech</a>
         </nav>
+        <section id="collection" hidden>
+          <h2>Saved looks</h2>
+          <div id="savedLooks"></div>
+        </section>
       </section>
       <section id="outputs" hidden>
         <h2>Output details</h2>
@@ -133,6 +215,146 @@
     </label>
     <button id="confirm" class="primary"></button>
     <button id="cancel">Cancel</button>
+  </dialog>
+  <dialog id="layoutDialog" aria-labelledby="layoutTitle">
+    <div class="sheet-heading">
+      <h2 id="layoutTitle">Light positions</h2>
+      <span id="positionCount"></span>
+      <button id="positionClose" aria-label="Close layout">×</button>
+    </div>
+    <p id="positionLoading" role="status"></p>
+    <section id="scanPanel" hidden aria-label="Camera scan">
+      <div id="scanFeed" hidden>
+        <video id="scanVideo" autoplay muted playsinline></video>
+        <canvas id="scanOverlay" aria-hidden="true"></canvas>
+      </div>
+      <p id="scanProgress" role="status"></p>
+      <div id="scanHelp">
+        <h3>Capture the light positions</h3>
+        <p id="scanInstructions">Frame eight or more lights at different depths and heights. Keep the phone level and move slowly from one side to the other.</p>
+        <p>The scan flashes red, green and blue for up to two minutes. Pause playback first. Camera images stay on this phone.</p>
+      </div>
+      <div class="placement-row">
+        <button id="scanCancel">Cancel</button>
+        <button id="scanStart" disabled>Start light scan</button>
+        <button id="scanFinish" hidden disabled>Review positions</button>
+      </div>
+      <small id="scanDetail"></small>
+    </section>
+    <div id="scanTools" hidden>
+      <p id="scanIntro"></p>
+      <button id="scanOpen">Scan with phone</button>
+      <small id="scanResult" role="status"></small>
+      <a id="scanReplay" download="area-scan.json" hidden>Download scan</a>
+    </div>
+    <section id="surveyPanel" hidden aria-label="Place displays">
+      <div id="surveySetup">
+        <p id="surveyIntro"></p>
+        <button id="surveyFix" hidden></button>
+        <form id="surveyForm">
+          <label for="surveyReference">Reference display</label>
+          <select id="surveyReference" required></select>
+          <label for="surveyHeight">Light height in meters</label>
+          <input id="surveyHeight" aria-describedby="surveyHelp" type="number" required min="0.01"
+                 max="1000" step="any" inputmode="decimal" placeholder="e.g. 2.1">
+          <small id="surveyHelp">Measure from the lowest light to the highest light on this display. This sets the scale for the whole space.</small>
+          <button id="surveyOpen">Open camera</button>
+        </form>
+      </div>
+      <div id="surveyReview" hidden>
+        <div id="surveyStage">
+          <canvas id="surveyCanvas" tabindex="0" aria-label="Proposed layout. Drag or use arrow keys to rotate."></canvas>
+          <button id="surveyReset">Reset view</button>
+        </div>
+        <small>Drag to rotate. Distances are measured from the base of the reference display to each display’s base.</small>
+        <div id="surveyMatches"></div>
+        <small>A smaller fit error means a closer match to the scan. Saving replaces placements in this space only.</small>
+      </div>
+      <p id="surveyStatus" role="status"></p>
+      <a id="surveyReplay" download="space-scan.json" hidden>Download scan</a>
+      <div class="placement-row" id="surveyActions" hidden>
+        <button id="surveyDiscard">Discard</button>
+        <button id="surveySave" disabled>Save placements</button>
+      </div>
+    </section>
+    <button id="manual" class="combine" hidden>Adjust by hand</button>
+    <fieldset id="positionEditor" hidden>
+      <div class="placement-row">
+        <select id="positionLight" aria-label="Light to position"></select>
+        <button id="positionNext">Next</button>
+        <button id="positionIdentify" aria-describedby="positionIdentifyHint">Identify</button>
+      </div>
+      <small id="positionIdentifyHint" role="status">Identify briefly lights one channel in white and darkens the others, then restores the engine state.</small>
+      <div class="placement-row">
+        <button id="positionTop" aria-pressed="true">Top view</button>
+        <button id="position3D" aria-pressed="false">3D preview</button>
+      </div>
+      <div id="positionPlan">
+        <small>Back</small>
+        <div id="positionFloor" role="img" aria-label="Top view of the display"></div>
+        <small>Front</small>
+      </div>
+      <div id="positionSpace" hidden>
+        <canvas id="positionCanvas" tabindex="0" aria-labelledby="mapTitle"></canvas>
+        <button id="positionCamera">Reset view</button>
+        <span id="mapTitle" hidden></span>
+      </div>
+      <small id="positionHint">Drag a light or tap to place it.</small>
+      <label class="placement-row">Height<input id="positionHeight" type="range" min="0" max="1" step="0.01"></label>
+      <div class="placement-row coordinates">
+        <label>Left / right · X<input id="positionX" type="number" min="-1" max="1" step="any" required></label>
+        <label>Back / front · Y<input id="positionY" type="number" min="-1" max="1" step="any" required></label>
+        <label>Height · Z<input id="positionZ" type="number" min="0" max="1" step="any" required></label>
+      </div>
+      <small id="positionStatus" role="status"></small>
+      <div class="placement-row">
+        <button id="positionUndo" disabled>Discard edits</button>
+        <button id="positionSave" disabled>Save positions</button>
+      </div>
+      <button id="positionReset">Restore defaults</button>
+    </fieldset>
+  </dialog>
+  <dialog id="displayEditor" aria-labelledby="displayTitle">
+    <div class="sheet-heading"><h2 id="displayTitle">New display</h2><button id="closeDisplay" aria-label="Close">×</button></div>
+    <p id="displayMessage" role="status"></p>
+    <button id="reloadDisplay" class="combine" hidden>Reload display</button>
+    <fieldset id="displayFields" hidden>
+      <input id="assemblyName" maxlength="80" aria-label="Display name" placeholder="Display name">
+      <a id="mapAssembly" class="combine" hidden>Map with camera</a>
+      <h3>Lights in this display</h3>
+      <p>Tap in order. Tap again to remove.</p>
+      <div id="assemblyLights"></div>
+      <label id="arrangementField">Layout
+        <select id="assemblyOrder">
+          <option value="side_by_side">Side by side</option>
+          <option value="stacked">Stacked bottom to top</option>
+          <option value="interleaved">Wrapped around one tree</option>
+          <option value="joint_camera_map">Camera scan</option>
+        </select>
+      </label>
+      <p id="assemblyHint" role="status"></p>
+      <details id="assemblyOffsets">
+        <summary>Adjust positions</summary>
+        <button id="resetAssemblyOffsets" class="combine" hidden>Restore automatic positions</button>
+        <div></div>
+      </details>
+      <button id="saveAssembly" class="combine">Save display</button>
+      <button id="deleteAssembly" class="combine" hidden>Delete display</button>
+    </fieldset>
+    <a id="displayPixels" class="combine">Choose individual pixels</a>
+  </dialog>
+  <dialog id="lightPicker" aria-labelledby="lightTitle">
+    <div class="sheet-heading"><h2 id="lightTitle">Add lights</h2><button id="closeLights" aria-label="Close">×</button></div>
+    <div id="lightSources"></div>
+    <input id="lightFilter" aria-label="Filter lights" placeholder="Find a light" type="search" hidden>
+    <div id="lightChoices"></div>
+    <div id="lightActions">
+      <p id="lightMessage" role="status"></p>
+      <label id="lightCombine" hidden><input type="checkbox" id="asDisplay"> Combine into one display</label>
+      <input id="lightDisplayName" maxlength="80" aria-label="Display name" placeholder="Display name" hidden>
+      <button id="addChosen" disabled>Add lights</button>
+      <a id="otherDevices">Other devices</a>
+    </div>
   </dialog>
 </body>
 </html>
